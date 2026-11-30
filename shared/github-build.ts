@@ -88,6 +88,21 @@ export async function buildOnGitHub(input: {
   const modelOptions = { trace, think: false, contextTokens, maxTokens: Math.floor(contextTokens / 2) }
   report('Ollama-context ingesteld op ' + contextTokens + ' tokens.')
   report('Bestandspaden en publieke exports plannen.')
+  // Eerst de bestaande code controleren. Aanpassingen worden gecontroleerd en apart vastgelegd, of teruggedraaid.
+  await reviewExisting(workspace, ticket.title, modelOptions, report,
+    async () => {
+      await git('add', '--', ...await sourcePaths(workspace))
+      if (!(await git('diff', '--cached', '--name-only')).stdout.trim()) return false
+      return true
+    },
+    async () => {
+      await git('reset', '-q').catch(() => undefined)
+      await git('checkout', '--', 'app', 'lib', 'tests').catch(() => undefined)
+      await git('clean', '-fdq', '--', 'app', 'lib', 'tests').catch(() => undefined)
+    })
+  if ((await git('diff', '--cached', '--name-only')).stdout.trim()) {
+    await git('-c', 'user.name=Night Shift', '-c', 'user.email=nightshift@users.noreply.github.com', 'commit', '-m', 'Ticket ' + (ticketIndex + 1) + ': bestaande code gecontroleerd')
+  }
   const paths = await sourcePaths(workspace)
   const files = await planImplementation(ticket, paths, modelOptions, report)
   files.push({ path: 'tests/ticket-' + (ticketIndex + 1) + '.test.ts', purpose: 'Test de acceptatiecriteria van dit ticket met Vitest.', exports: [] })
@@ -97,8 +112,6 @@ export async function buildOnGitHub(input: {
   const verified: string[] = []
   for (const phase of ['implementation', 'tests'] as const) {
     const phaseFiles = files.filter(file => file.path.startsWith('tests/') === (phase === 'tests'))
-    const implementationPrompt = 'Houd het bestand compact en onder ' + maxFileChars + ' tekens. Schrijf Nuxt 4-code in TypeScript. Schrijf elk .vue-bestand met de blokken in deze volgorde, en alleen de blokken die nodig zijn: eerst <template>, dan <script setup lang="ts">, dan <style scoped lang="scss">. <script> bevat altijd setup en <style> altijd scoped en lang="scss" (SCSS is beschikbaar, gebruik genest SCSS en geen losse CSS-bestanden). Schermen zijn pagina’s in app/pages (Nuxt file-based routing: app/pages/index.vue is /, app/pages/tasks/[id].vue is /tasks/:id). Houd pagina’s dun en zet de eigenlijke UI in componenten in app/components. app/app.vue bevat alleen <NuxtPage /> (en eventueel <NuxtLayout>) en nooit paginainhoud. Navigeer met <NuxtLink to="/pad"> of navigateTo. Eén bestand heeft één verantwoordelijkheid en blijft kort. Verplaats extra logica naar een eigen bestand in lib/ of app/composables/. In Nuxt 4 wijst ~ naar de map app/, niet naar de reporoot. Importeer bestanden uit lib/ daarom met een relatief pad zoals ../lib/task en nooit met ~/lib. Importeer ref, computed en andere Vue-functies expliciet uit "vue". Importeer alleen bestanden die bestaan of in de geplande paden staan en verzin geen modules zoals ~/types. Gebruik alleen deze pakketten: ' + availablePackages.join(', ') + '. Begin direct met de code en herhaal het bestandspad niet.'
-    const testPrompt = 'Houd het bestand compact en onder ' + maxFileChars + ' tekens. Schrijf Vitest-tests voor de bestaande implementatie. De omgeving is happy-dom. describe, it, expect, vi en beforeEach zijn globaal beschikbaar. Test een Vue-component met mount uit @vue/test-utils en zet global: { stubs: { NuxtLink: true } } bij componenten die NuxtLink gebruiken. Test pagina’s niet zelf, maar de componenten en lib-functies erachter. Zet vi.mock bovenaan het bestand. Importeer code met een relatief pad zoals ../lib/task. Gebruik geen ~ of @ in imports. Gebruik alleen deze pakketten: ' + availablePackages.join(', ') + '. Begin direct met de code en herhaal het bestandspad niet.'
     const checkName = phase === 'implementation' ? 'Nuxt-build' : 'Vitest'
     let passed = false
     let pending = phaseFiles
@@ -164,7 +177,7 @@ export async function buildOnGitHub(input: {
         lastSignature = signature
         pending = filesAt(files, problems.map(problem => problem.path))
         // Een te groot bestand wordt eerst in kleinere bestanden verdeeld. Compacter vragen volstaat niet voor een klein model.
-        for (const big of problems.filter(problem => problem.size && !splitDone.has(problem.path))) {
+        for (const big of problems.filter(problem => problem.size && !problem.path.startsWith('tests/') && !splitDone.has(problem.path))) {
           splitDone.add(big.path)
           const added = await splitFile(workspace, big.path, files, modelOptions, report)
           for (const file of added) { phaseFiles.push(file) }
@@ -226,6 +239,66 @@ export async function buildOnGitHub(input: {
   return { workspace, result: verified.join('\n\n').slice(-8000) + '\nBranch: ' + url + '/tree/' + branch }
 }
 
+// Controleert de bestaande code voordat een ticket begint en past aan waar de regels dat vragen.
+export async function reviewExisting(workspace: string, ticketName: string, options: Parameters<typeof ask>[3], report: (message: string) => void, commit: () => Promise<boolean>, restore: () => Promise<void>) {
+  const paths = await sourcePaths(workspace)
+  if (!paths.length) return
+  const files: PlannedFile[] = paths.map(path => ({ path, purpose: 'Bestaand bestand. Behoud gedrag en exports.', exports: [] }))
+  // Een app.vue met paginainhoud wordt een pagina. app.vue zelf wordt de NuxtPage-shell.
+  const appPath = join(workspace, 'app/app.vue')
+  if (existsSync(appPath)) {
+    const source = await readFile(appPath, 'utf8')
+    if ((source.length > 1500 || !/<(?:NuxtPage|RouterView)\b/.test(source)) && !existsSync(join(workspace, 'app/pages/index.vue')) && !/Project in opbouw/.test(source)) {
+      await mkdir(join(workspace, 'app/pages'), { recursive: true })
+      await writeFile(join(workspace, 'app/pages/index.vue'), source)
+      await writeFile(appPath, '<template>\n  <NuxtPage />\n</template>\n')
+      files.push({ path: 'app/pages/index.vue', purpose: 'Startpagina met de inhoud die eerst in app/app.vue stond. Behoud gedrag en exports.', exports: [] })
+      report('Controle bestaande code · inhoud van app/app.vue verplaatst naar app/pages/index.vue.')
+    } else if (/Project in opbouw/.test(source) && !/<NuxtPage\b/.test(source)) {
+      await mkdir(join(workspace, 'app/pages'), { recursive: true })
+      if (!existsSync(join(workspace, 'app/pages/index.vue'))) await writeFile(join(workspace, 'app/pages/index.vue'), source)
+      await writeFile(appPath, '<template>\n  <NuxtPage />\n</template>\n')
+    }
+  }
+  const splitDone = new Set<string>()
+  for (let round = 1; round <= 2; round++) {
+    const problems = await precheck(workspace, files, files)
+    if (!problems.length) break
+    if (round === 1) report('Controle bestaande code · ' + problems.length + ' bestand(en) voldoen niet aan de regels: ' + problems.map(problem => problem.path).join(', '))
+    let pending = filesAt(files, problems.map(problem => problem.path))
+    for (const big of problems.filter(problem => problem.size && !problem.path.startsWith('tests/') && !splitDone.has(problem.path))) {
+      splitDone.add(big.path)
+      const added = await splitFile(workspace, big.path, files, options, report)
+      if (added.length) pending = [...added, ...pending.filter(file => !added.includes(file))]
+    }
+    for (const file of pending) {
+      const problem = problems.find(entry => entry.path === file.path)?.message ?? ''
+      report('Controle bestaande code · herschrijft ' + file.path + ' · ronde ' + round + '/2.')
+      const context = await sourceContext(workspace, file.path, files, contextTokens)
+      const response = await ask(
+        (file.path.startsWith('tests/') ? testPrompt : implementationPrompt) + ' Dit is een controle van bestaande code. Pas het bestand aan zodat het aan de regels voldoet en behoud gedrag, exports en acceptatiecriteria. Geef alleen de volledige broncode als platte tekst, zonder uitleg.',
+        ['Huidige ticket: ' + ticketName, 'Te verbeteren bestand: ' + JSON.stringify(file).slice(0, 800), 'Geplande paden: ' + files.map(entry => entry.path).join(', '), 'Gevonden probleem:\n' + problem.slice(0, 1200), context].join('\n\n'),
+        undefined, options,
+      )
+      const output = typeof response === 'string' ? cleanGenerated(response) : ''
+      if (!output || output.length > 30_000) continue
+      await mkdir(resolve(workspace, file.path, '..'), { recursive: true })
+      await writeFile(join(workspace, file.path), output)
+    }
+    await fixRootLibImports(workspace, files, report)
+  }
+  if (!await commit()) return
+  report('Controle bestaande code · aanpassingen controleren met Nuxt-build en Vitest.')
+  const build = await verifyAttempt(workspace, 'implementation')
+  const tests = build.passed && (await sourcePaths(workspace)).some(path => path.startsWith('tests/')) ? await verifyAttempt(workspace, 'tests') : build
+  if (build.passed && tests.passed) {
+    report('Controle bestaande code · aanpassingen geslaagd en vastgelegd.')
+    return
+  }
+  await restore()
+  report('Controle bestaande code · aanpassingen verbeterden de build niet en zijn teruggedraaid · ' + JSON.stringify((tests.passed ? build : tests).output.slice(0, 400)))
+}
+
 async function sourcePaths(workspace: string) {
   const directories = ['app', 'lib', 'tests'].filter(dir => existsSync(join(workspace, dir)))
   return (await Promise.all(directories.map(async dir =>
@@ -235,6 +308,11 @@ async function sourcePaths(workspace: string) {
 }
 
 const maxFileChars = 9000
+// Nieuwe bestanden uit een splitsing krijgen de code van het oorspronkelijke bestand als bron.
+const splitOrigins = new Map<string, { from: string; text: string }>()
+
+const implementationPrompt = 'Houd het bestand compact en onder ' + maxFileChars + ' tekens. Schrijf Nuxt 4-code in TypeScript. Schrijf elk .vue-bestand met de blokken in deze volgorde, en alleen de blokken die nodig zijn: eerst <template>, dan <script setup lang="ts">, dan <style scoped lang="scss">. <script> bevat altijd setup en <style> altijd scoped en lang="scss" (SCSS is beschikbaar, gebruik genest SCSS en geen losse CSS-bestanden). Schermen zijn pagina’s in app/pages (Nuxt file-based routing: app/pages/index.vue is /, app/pages/tasks/[id].vue is /tasks/:id). Houd pagina’s dun en zet de eigenlijke UI in componenten in app/components. app/app.vue bevat alleen <NuxtPage /> (en eventueel <NuxtLayout>) en nooit paginainhoud. Navigeer met <NuxtLink to="/pad"> of navigateTo. Eén bestand heeft één verantwoordelijkheid en blijft kort. Verplaats extra logica naar een eigen bestand in lib/ of app/composables/. In Nuxt 4 wijst ~ naar de map app/, niet naar de reporoot. Importeer bestanden uit lib/ daarom met een relatief pad zoals ../lib/task en nooit met ~/lib. Importeer ref, computed en andere Vue-functies expliciet uit "vue". Importeer alleen bestanden die bestaan of in de geplande paden staan en verzin geen modules zoals ~/types. Gebruik alleen deze pakketten: ' + availablePackages.join(', ') + '. Begin direct met de code en herhaal het bestandspad niet.'
+const testPrompt = 'Houd het bestand compact en onder ' + maxFileChars + ' tekens. Schrijf Vitest-tests voor de bestaande implementatie. De omgeving is happy-dom. describe, it, expect, vi en beforeEach zijn globaal beschikbaar. Test een Vue-component met mount uit @vue/test-utils en zet global: { stubs: { NuxtLink: true } } bij componenten die NuxtLink gebruiken. Test pagina’s niet zelf, maar de componenten en lib-functies erachter. Zet vi.mock bovenaan het bestand. Importeer code met een relatief pad zoals ../lib/task. Gebruik geen ~ of @ in imports. Gebruik alleen deze pakketten: ' + availablePackages.join(', ') + '. Begin direct met de code en herhaal het bestandspad niet.'
 
 async function sourceContext(workspace: string, target: string, plan: PlannedFile[], contextTokens: number) {
   const existing = await sourcePaths(workspace)
@@ -243,7 +321,14 @@ async function sourceContext(workspace: string, target: string, plan: PlannedFil
   // Leave room for instructions, the ticket and the generated answer.
   let remaining = Math.min(11_000, Math.max(3000, Math.floor(contextTokens * 1.25)))
   const snippets: string[] = []
+  const origin = splitOrigins.get(target)
+  if (origin && !present.has(target)) {
+    const text = origin.text.slice(0, 12_000)
+    snippets.push('--- ' + origin.from + ' (te groot bestand dat verdeeld wordt; neem de onderdelen over die bij ' + target + ' horen)\n' + text)
+    remaining -= text.length + 100
+  }
   for (const path of preferred) {
+    if (origin && path === origin.from) continue
     if (!present.has(path)) continue
     const source = await readFile(join(workspace, path), 'utf8')
     if (path === target) {
@@ -351,6 +436,7 @@ export async function splitFile(workspace: string, path: string, files: PlannedF
       && created.every(file => typeof file?.path === 'string' && typeof file.purpose === 'string' && allowed(file.path) && !file.path.startsWith('tests/') && !taken.has(file.path))
       && new Set(created.map(file => file.path)).size === created.length) {
       const added = created.map(file => ({ path: file.path!, purpose: file.purpose!, exports: Array.isArray(file.exports) ? file.exports.filter(name => typeof name === 'string') : [] }))
+      for (const file of added) splitOrigins.set(file.path, { from: path, text: source })
       files.splice(files.indexOf(original), 0, ...added)
       original.purpose = 'Dun bestand dat ' + added.map(file => file.path).join(', ') + ' gebruikt en de bestaande exports behoudt. ' + original.purpose
       report('Nieuwe bestanden: ' + added.map(file => file.path).join(', '))
