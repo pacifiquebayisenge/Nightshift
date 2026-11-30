@@ -2,7 +2,7 @@ import { activity } from './activity.ts'
 
 export type ChatMessage = { role: 'user' | 'assistant'; content: string }
 
-export async function ask(role: string, context: unknown, format: object, options: { history?: ChatMessage[]; think?: boolean; model?: string; keepAlive?: number; trace?: { agent: string; projectId: string } } = {}): Promise<unknown> {
+export async function ask(role: string, context: unknown, format: object | undefined, options: { history?: ChatMessage[]; think?: boolean; model?: string; keepAlive?: number; contextTokens?: number; trace?: { agent: string; projectId: string } } = {}): Promise<unknown> {
   const url = process.env.OLLAMA_URL ?? 'http://127.0.0.1:11434'
   const model = options.model ?? process.env.OLLAMA_MODEL ?? 'qwen3.5:9b'
   const started = Date.now()
@@ -25,11 +25,12 @@ export async function ask(role: string, context: unknown, format: object, option
         model,
         stream: false,
         format,
+        options: options.contextTokens ? { num_ctx: options.contextTokens } : undefined,
         think: options.think,
         keep_alive: options.keepAlive,
         messages: [
           { role: 'system', content: role },
-          { role: 'user', content: JSON.stringify(context) },
+          { role: 'user', content: typeof context === 'string' ? context : JSON.stringify(context) },
           ...(options.history ?? []),
         ],
       }),
@@ -37,8 +38,9 @@ export async function ask(role: string, context: unknown, format: object, option
     })
     if (!response.ok) throw new Error('Ollama returned HTTP ' + response.status)
     const result = await response.json()
-    const answer = JSON.parse(result.message.content)
-    report('JSON-antwoord ontvangen na ' + elapsed() + ' s.')
+    const answer = format ? JSON.parse(result.message.content) : result.message.content
+    const tokens = Number.isInteger(result.prompt_eval_count) ? ' · ' + result.prompt_eval_count + ' invoertokens' : ''
+    report('Antwoord ontvangen na ' + elapsed() + ' s' + tokens + '.')
     return answer
   } catch (error) {
     const reason = error instanceof Error ? error.name : 'Onbekende fout'

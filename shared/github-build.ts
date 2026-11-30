@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { existsSync } from "node:fs"
 import { execFile } from 'node:child_process'
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
@@ -69,7 +70,10 @@ export async function buildOnGitHub(input: {
   await writeFile(join(workspace, 'package.json'), dependencies + '\n')
   await writeFile(join(workspace, 'vitest.config.ts'), "import { defineConfig } from 'vitest/config'\nexport default defineConfig({ test: { include: ['tests/**/*.test.ts'] } })\n")
   const report = (message: string) => activity(trace.agent, projectId, 'Ticket ' + (ticketIndex + 1) + '/' + tickets.length + ' · ' + message)
-  const modelOptions = { trace, think: false, keepAlive: 0 }
+  const configuredContext = Number(process.env.NIGHTSHIFT_CONTEXT_TOKENS ?? 8192)
+  const contextTokens = Number.isInteger(configuredContext) && configuredContext >= 4096 ? configuredContext : 8192
+  const modelOptions = { trace, think: false, contextTokens }
+  report('Ollama-context ingesteld op ' + contextTokens + ' tokens.')
   report('Bestandspaden en publieke exports plannen.')
   const paths = await sourcePaths(workspace)
   const files = await planImplementation(ticket, paths, modelOptions, report)
@@ -85,24 +89,36 @@ export async function buildOnGitHub(input: {
     const checkName = phase === 'implementation' ? 'Nuxt-build' : 'Vitest'
     let passed = false
     let pending = phaseFiles
-    if (phase === 'implementation' && feedback.startsWith('implementation:')
+    if (phase === 'implementation' && feedback.startsWith('tests:') && phaseFiles.every(file => existsSync(join(workspace, file.path)))) {
+      pending = []
+    }
+    if (feedback.startsWith(phase + ':')
       && phaseFiles.every(file => existsSync(join(workspace, file.path)))) {
       pending = repairFiles(phaseFiles, feedback)
     }
     for (let attempt = 1; attempt <= 3; attempt++) {
       for (const file of pending) {
         report('Schrijft ' + file.path + ' · poging ' + attempt + '/3.')
-        const output = await ask(
-          purpose + ' Geef alleen de volledige inhoud van het opgegeven bestand in content. Sluit alle Vue-elementen en SFC-blokken correct. Herstel bij een concrete fout zo lokaal mogelijk. Volg de geplande exports en paden. Behoud bestaand gedrag en gebruik bestaande dependencies. Gebruik feedback om fouten te herstellen.',
-          { ticket, file, plan: files, currentFile: await existingSource(workspace, file.path), files: await sourceContext(workspace), feedback: feedback.slice(0, 8000) },
-          { type: 'object', required: ['content'], properties: { content: { type: 'string' } } }, modelOptions,
-        ) as { content?: unknown } | null
-        if (typeof output?.content !== 'string' || !output.content.trim() || output.content.length > 30_000) {
+        const context = await sourceContext(workspace, file.path, files, contextTokens)
+        const response = await ask(
+          purpose + ' Geef alleen de volledige broncode als platte tekst, zonder uitleg. Volg de geplande exports en bestaande interfaces. Behoud bestaand gedrag. Verwijder of versoepel geen geldige assertions om een test te laten slagen.',
+          [
+            'Ticket: ' + JSON.stringify(ticket).slice(0, 1800),
+            'Te schrijven bestand en exports: ' + JSON.stringify(file).slice(0, 800),
+            'Geplande paden: ' + files.map(entry => entry.path).join(', '),
+            'Foutuitvoer:\n' + feedback.slice(0, 1800),
+            context,
+          ].join('\n\n'), undefined, modelOptions,
+        )
+        const output = typeof response === 'string'
+          ? response.trim().replace(/^```[^\n]*\n([\s\S]*?)\n```$/, '$1').trim()
+          : ''
+        if (!output || output.length > 30_000) {
           throw new Error('Qwen gaf geen bruikbare inhoud voor ' + file.path + '.')
         }
         const destination = join(workspace, file.path)
         await mkdir(resolve(destination, '..'), { recursive: true })
-        await writeFile(destination, output.content)
+        await writeFile(destination, output)
       }
       report(checkName + ' gestart in Docker.')
       const check = await verifyAttempt(workspace, phase)
@@ -117,7 +133,8 @@ export async function buildOnGitHub(input: {
       if (attempt < 3) report('Herstelbestanden: ' + pending.map(file => file.path).join(', '))
     }
     if (!passed) throw new Error(phase + ': ' + feedback)
-    feedback = ''
+    feedback = phase === 'implementation' && typeof priorFailure === 'string' && priorFailure.startsWith('tests:')
+      ? priorFailure : ''
   }
   await git('add', '--', 'package.json', 'vitest.config.ts', ...await sourcePaths(workspace))
   const changed = (await git('diff', '--cached', '--name-only')).stdout.trim()
@@ -148,16 +165,23 @@ async function sourcePaths(workspace: string) {
   ))).flat().filter(allowed).sort()
 }
 
-async function sourceContext(workspace: string) {
-  const files: Record<string, string> = {}
-  let remaining = 36_000
-  for (const path of await sourcePaths(workspace)) {
+async function sourceContext(workspace: string, target: string, plan: PlannedFile[], contextTokens: number) {
+  const existing = await sourcePaths(workspace)
+  const preferred = [...new Set([target, ...plan.map(file => file.path), ...existing.filter(path => path.startsWith('lib/'))])]
+  const present = new Set(existing)
+  // Leave room for instructions, the ticket and the generated answer.
+  let remaining = Math.min(11_000, Math.max(3000, Math.floor(contextTokens * 1.25)))
+  const snippets: string[] = []
+  for (const path of preferred) {
     if (remaining <= 0) break
-    const content = (await readFile(join(workspace, path), 'utf8')).slice(0, remaining)
-    files[path] = content
-    remaining -= content.length
+    if (!present.has(path)) continue
+    const source = await readFile(join(workspace, path), 'utf8')
+    const limit = Math.min(remaining, path === target ? 6000 : 1600)
+    const snippet = source.slice(0, limit)
+    snippets.push('--- ' + path + (source.length > limit ? ' (fragment)' : '') + '\n' + snippet)
+    remaining -= snippet.length + path.length + 25
   }
-  return files
+  return snippets.join('\n\n')
 }
 
 async function verify(workspace: string, phase: 'implementation' | 'tests') {
@@ -170,13 +194,19 @@ async function verify(workspace: string, phase: 'implementation' | 'tests') {
     await writeFile(join(directory, 'Dockerfile'), dockerfile)
     await exec('docker', ['build', '-t', image, directory], { timeout: 600_000, maxBuffer: 512_000 })
   }
+  const container = 'nightshift-check-' + randomUUID()
   const { stdout } = await exec('docker', [
-    'run', '--rm', '--network', 'none', '--cap-drop', 'ALL',
+    'run', '--rm', '--name', container, '--network', 'none', '--cap-drop', 'ALL',
     '--security-opt', 'no-new-privileges', '--pids-limit', '128', '--memory', '1536m', '--cpus', '2',
     '--mount', 'type=bind,src=' + workspace + ',dst=/source,readonly', image,
     'sh', '-ec', 'cp -r /source/app /app; for dir in lib tests; do if [ -d /source/$dir ]; then cp -r /source/$dir /app; fi; done; cp /source/nuxt.config.ts /source/vitest.config.ts /app; ' +
       (phase === 'implementation' ? 'npm run build' : 'npm test'),
-  ], { timeout: 180_000, maxBuffer: 256_000 })
+  ], { timeout: 300_000, maxBuffer: 256_000 }).catch(async failure => {
+    if (failure.killed || failure.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+      await exec('docker', ['rm', '-f', container], { timeout: 10_000 }).catch(() => {})
+    }
+    throw failure
+  })
   return stdout
 }
 
@@ -228,17 +258,8 @@ async function planImplementation(
 }
 
 function repairFiles(files: PlannedFile[], output: string) {
-  for (const match of output.matchAll(/(?:file:\/\/)?\/app\/([\w./-]+\.(?:vue|ts|css)):\d+/g)) {
-    const file = files.find(item => item.path === match[1])
-    if (file) return [file]
-  }
-  return files
-}
-
-async function existingSource(workspace: string, path: string) {
-  try {
-    return (await readFile(join(workspace, path), 'utf8')).slice(0, 30_000)
-  } catch (failure) {
-    if ((failure as NodeJS.ErrnoException).code !== 'ENOENT') throw failure
-  }
+  const locations = /(?:^|[\s('"`])(?:file:\/\/)?(?:\/app\/)?((?:app|lib|tests)\/[\w./-]+\.(?:vue|ts|css))(?::\d+|\s*\(\d+[:,])/gm
+  const mentioned = new Set(Array.from(output.matchAll(locations), match => match[1]))
+  const relevant = files.filter(file => mentioned.has(file.path))
+  return relevant.length ? relevant : files
 }
