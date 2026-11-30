@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { db, log, project, transaction } from '../../shared/db'
-import { ask } from '../../shared/model'
+import { ask, type ChatMessage } from '../../shared/model'
 
 export default defineEventHandler(async (event) => {
   if (event.method === 'GET') {
@@ -38,8 +38,10 @@ export default defineEventHandler(async (event) => {
 
   if (body.action !== 'chat') fail(400, 'Onbekende actie.')
   const message = requiredText(body.message, 8000)
-  const messages = [...current.messages, { role: 'user', content: message }]
-  const result = await getProductReply({ title: current.title, messages, brief: current.brief })
+  const messages: ChatMessage[] = [...current.messages, { role: 'user', content: message }]
+  // Keep legacy incomplete replies visible in the UI, but out of the model conversation.
+  const history = messages.filter(entry => entry.role !== 'assistant' || !entry.content.trimEnd().endsWith(':'))
+  const result = await getProductReply({ title: current.title, brief: current.brief }, history)
   const text = result.text.trim()
   return transaction(() => {
     if (project(id)?.revision !== current.revision || project(id)?.build) fail(409, 'Het project is intussen gewijzigd.')
@@ -59,8 +61,8 @@ function requiredText(value: unknown, max: number) {
   return value.trim()
 }
 
-async function getProductReply(context: object) {
-  const instructions = 'Je bent de Product Manager van Night Shift. Antwoord in de taal van de gebruiker. Stel bij een open productkeuze meteen één concrete vraag die eindigt op een vraagteken. Zet de volledige vraag in text, zonder begroeting of voorwoord. Gebruik kind question voor een vraag. Zodra de kern duidelijk is, gebruik kind brief en zet de volledige productbrief met flows en toetsbare acceptatiecriteria in text. Werk de brief bij op basis van feedback. Bouw nog niets.'
+async function getProductReply(context: object, history: ChatMessage[]) {
+  const instructions = 'Je bent de Product Manager in Night Shift. Bespreek de app uit de projectgegevens en het gesprek. Antwoord in de taal van de gebruiker. Stel bij een open productkeuze meteen één concrete vraag die eindigt op een vraagteken. Zet de volledige vraag in text, zonder begroeting of voorwoord. Gebruik kind question voor een vraag. Zodra de kern duidelijk is, gebruik kind brief en zet de volledige productbrief met flows en toetsbare acceptatiecriteria in text. Werk de brief bij op basis van feedback. Bouw nog niets.'
   const schema = {
     type: 'object',
     required: ['kind', 'text'],
@@ -74,7 +76,7 @@ async function getProductReply(context: object) {
     let reply: unknown
     try {
       const prompt = attempt === 0 ? instructions : instructions + ' Je vorige antwoord was onbruikbaar. Schrijf de concrete vraag zelf volledig uit als je verduidelijking nodig hebt.'
-      reply = await ask(prompt, context, schema)
+      reply = await ask(prompt, context, schema, history)
     } catch {
       fail(502, 'Ollama gaf geen bruikbaar antwoord. Controleer de server en het model en probeer opnieuw.')
     }

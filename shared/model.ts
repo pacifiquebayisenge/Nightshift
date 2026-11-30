@@ -1,4 +1,6 @@
-export async function ask(role: string, context: unknown, format: object): Promise<unknown> {
+export type ChatMessage = { role: 'user' | 'assistant'; content: string }
+
+export async function ask(role: string, context: unknown, format: object, history: ChatMessage[] = []): Promise<unknown> {
   const url = process.env.OLLAMA_URL ?? 'http://127.0.0.1:11434'
   const response = await fetch(new URL('/api/chat', url), {
     method: 'POST',
@@ -10,6 +12,7 @@ export async function ask(role: string, context: unknown, format: object): Promi
       messages: [
         { role: 'system', content: role },
         { role: 'user', content: JSON.stringify(context) },
+        ...history,
       ],
     }),
     signal: AbortSignal.timeout(300_000),
