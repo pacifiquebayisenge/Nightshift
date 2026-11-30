@@ -48,7 +48,17 @@ export async function executeTicket() {
       }
 
       report('Tests starten in Docker. Poging ' + attempt + ' van ' + maxAttempts + '.')
-      const check = await runTests(workspace, 'night-shift-' + id + '-' + workspace.split('/').at(-1))
+      const container = 'night-shift-' + id + '-' + workspace.split('/').at(-1)
+      let check = await runTests(workspace, container)
+      const missing = check.output.match(/ReferenceError: (describe|it|test|before|after|beforeEach|afterEach) is not defined/)
+      if (!check.passed && missing && check.output.includes('file:///work/implementation.test.mjs:')) {
+        const name = missing[1]!
+        const fixed = "import { " + name + " } from 'node:test'\n" + files[1]
+        await writeFile(join(workspace, filenames[1]), fixed)
+        files[1] = fixed
+        report('Ontbrekende Node-testimport aangevuld: ' + name + '. Hertest zonder Ollama.')
+        check = await runTests(workspace, container + '-import')
+      }
       result = check.output
       if (check.passed) {
         status = 'review'
