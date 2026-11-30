@@ -5,27 +5,27 @@ een goedgekeurde productbrief en zet die om in tickets via een aparte worker.
 
 ## Op je Mac draaien
 
-Gebruik Node.js 24 of nieuwer en start Ollama. Kies een geïnstalleerd model.
+Gebruik Node.js 24 of nieuwer, installeer pnpm 10.34.9 en start Ollama. Kies een geïnstalleerd model.
 De standaard is `qwen3.5:9b`. Gebruik dezelfde omgevingsvariabelen voor de webapp
 en de worker als je die aanpast.
 
 ```sh
-npm ci
-npm run dev
+pnpm install --frozen-lockfile
+pnpm dev
 ```
 
 Open http://127.0.0.1:3000. Start de planner in een tweede terminal vanuit
 dezelfde repo.
 
 ```sh
-npm run worker
+pnpm worker
 ```
 
 Maak een project, bespreek je idee met de Product Manager, pas de brief aan en
 klik op **Start bouw**. De worker plant tickets en het projectlogboek toont wat
 er gebeurd is. Laat één worker tegelijk draaien. Een onderbroken planning kan
 na herstart opnieuw beginnen. Een mislukte planning kun je opnieuw klaarzetten
-door de worker te starten met `npm run worker -- --retry-failed`.
+door de worker te starten met `pnpm worker --retry-failed`.
 
 | Variabele | Standaard |
 | --- | --- |
