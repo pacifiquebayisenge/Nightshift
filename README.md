@@ -77,3 +77,10 @@ De Developer start een nieuw ticket met `qwen3.5:9b` en gebruikt `gemma4:26b`
 voor herstel na een code- of testfout. Beide modellen moeten lokaal beschikbaar
 zijn. Stel `OLLAMA_REPAIR_MODEL` in om een ander herstelmodel te kiezen.
 Night Shift vraagt Ollama om het developer-model na elk antwoord vrij te geven.
+
+Optioneel kun je `OPENAI_API_KEY` in de omgeving van de worker instellen.
+Bij aanhoudende code- of testfouten gebruikt alleen de laatste modelpoging
+OpenAI. De ticketcontext, relevante code en foutoutput worden dan naar OpenAI
+verstuurd. Zonder sleutel blijven alle pogingen lokaal. Gebruik eventueel
+`OPENAI_REPAIR_MODEL` om de standaard `gpt-5-mini` te wijzigen. Bewaar de
+API-sleutel buiten Git. API-gebruik wordt apart gefactureerd.

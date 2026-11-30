@@ -5,7 +5,7 @@ import { resolve, join } from 'node:path'
 import { promisify } from 'node:util'
 import { activity } from './activity.ts'
 import { db, log, transaction } from './db.ts'
-import { ask, developerModel } from './model.ts'
+import { ask, developerOptions } from './model.ts'
 
 const exec = promisify(execFile)
 const filenames = ['implementation.mjs', 'implementation.test.mjs'] as const
@@ -61,7 +61,7 @@ export async function executeTicket() {
           report(message)
           log(projectId, message)
         }
-        const files = await generateFiles(context, trace, repair, attempt > 1 || /TAP version |SyntaxError:|importeert zichzelf/.test(repair?.output ?? ''))
+        const files = await generateFiles(context, trace, repair, attempt > 1 || /TAP version |SyntaxError:|importeert zichzelf/.test(repair?.output ?? ''), attempt === maxAttempts)
         for (const [index, name] of filenames.entries()) {
           await writeFile(join(workspace, name), files[index]!, { mode: 0o644 })
         }
@@ -121,6 +121,7 @@ async function generateFiles(
   trace: { agent: string; projectId: string },
   repair: { implementation: string; tests: string; output: string } | undefined,
   repairing: boolean,
+  lastAttempt: boolean,
 ): Promise<[string, string]> {
   const generated = await ask(
     'Implementeer alleen dit ticket als zelfstandige JavaScript ES-module voor Node.js 24. Gebruik geen npm-packages, Deno of Bun. Zet alleen productiecode in implementation en tests met node:test en node:assert/strict in tests. Laat uitsluitend het testbestand ./implementation.mjs importeren. Definieer de publieke API in implementation en exporteer alle namen die de tests importeren. Gebruik related als context over eerdere tickets. Geef volledige bestanden zonder Markdown. Als repair aanwezig is, gebruik de vorige bestanden en testuitvoer om de oorzaak te verhelpen. Behoud de acceptatiecriteria en verwijder of versoepel geen geldige assertions om een test te laten slagen.',
@@ -128,7 +129,7 @@ async function generateFiles(
     { type: 'object', required: ['implementation', 'tests'], properties: {
       implementation: { type: 'string' }, tests: { type: 'string' },
     } },
-    { trace, think: false, model: developerModel(repairing), keepAlive: 0 },
+    { trace, ...developerOptions(repairing, lastAttempt) },
   ) as { implementation?: unknown; tests?: unknown } | null
   const implementation = generated?.implementation
   const tests = generated?.tests

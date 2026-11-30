@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process'
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import { ask, developerModel } from './model.ts'
+import { ask, developerOptions } from './model.ts'
 import { activity } from './activity.ts'
 import { db } from './db.ts'
 
@@ -97,7 +97,7 @@ export async function buildOnGitHub(input: {
         type: 'array', minItems: 1, maxItems: 12, items: { type: 'object', required: ['path', 'content'], properties: {
           path: { type: 'string' }, content: { type: 'string' },
         } },
-      } } }, { trace, think: false, model: developerModel(repairing), keepAlive: 0 },
+      } } }, { trace, ...developerOptions(repairing, attempt === 3) },
     ) as { files?: { path: string; content: string }[] }
     const files = result?.files
     if (!Array.isArray(files) || !files.length || files.length > 12 || !files.every(file =>
