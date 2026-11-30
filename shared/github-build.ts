@@ -1,7 +1,8 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from "node:fs"
 import { execFile } from 'node:child_process'
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
+import { builtinModules } from 'node:module'
 import { dirname, join, relative, resolve, posix } from 'node:path'
 import { promisify } from 'node:util'
 import { ask, contextTokens } from './model.ts'
@@ -10,14 +11,19 @@ import { db } from './db.ts'
 
 const exec = promisify(execFile)
 const pnpmVersion = '10.34.9'
-// De tag volgt de pakketmanager, zodat een oude npm-image niet wordt hergebruikt.
-const image = 'nightshift-nuxt:4.7.0-vitest-pnpm' + pnpmVersion
-const dependencies = JSON.stringify({
+const packageJson = {
   private: true, type: 'module', packageManager: 'pnpm@' + pnpmVersion,
   scripts: { dev: 'nuxt dev', build: 'nuxt build', test: 'vitest run --config vitest.config.ts' },
-  devDependencies: { vitest: '4.1.0', typescript: '5.9.3' },
+  // De testpakketten laten Vue-componenten in Vitest draaien: @vitejs/plugin-vue leest .vue-bestanden en happy-dom levert de DOM.
+  devDependencies: { vitest: '4.1.0', typescript: '5.9.3', '@vue/test-utils': '2.6.0', '@vitejs/plugin-vue': '6.0.11', 'happy-dom': '21.0.4' },
   dependencies: { nuxt: '4.7.0', vue: '3.5.46', 'vue-router': '4.6.4' },
-}, null, 2)
+}
+const dependencies = JSON.stringify(packageJson, null, 2)
+// De tag volgt de inhoud van package.json, zodat een gewijzigde pakketlijst vanzelf een nieuwe image bouwt.
+const image = 'nightshift-nuxt:' + createHash('sha256').update(dependencies).digest('hex').slice(0, 12)
+// Onder pnpm kun je alleen directe dependencies importeren. Dit zijn de pakketten die het model mag gebruiken.
+const availablePackages = [...Object.keys(packageJson.dependencies), ...Object.keys(packageJson.devDependencies)]
+const vitestConfig = "import { defineConfig } from 'vitest/config'\nimport vue from '@vitejs/plugin-vue'\nexport default defineConfig({ plugins: [vue()], test: { environment: 'happy-dom', globals: true, include: ['tests/**/*.test.ts'] } })\n"
 const startInstructions = '`pnpm install` gevolgd door `pnpm dev`.\nTests draaien met `pnpm test`.\nInstalleer pnpm ' + pnpmVersion + ' met `corepack enable` of `npm install -g pnpm@' + pnpmVersion + '`.\n'
 const filePattern = /^(?:app|tests|lib)\/(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+$/
 const allowed = (path: string) => filePattern.test(path) && (path.startsWith('tests/') ? path.endsWith('.test.ts') : /\.(vue|ts|css)$/.test(path))
@@ -72,7 +78,7 @@ export async function buildOnGitHub(input: {
   const ticket = tickets[ticketIndex]!
   await writeFile(join(workspace, 'package.json'), dependencies + '\n')
   await migrateReadmeToPnpm(workspace)
-  await writeFile(join(workspace, 'vitest.config.ts'), "import { defineConfig } from 'vitest/config'\nexport default defineConfig({ test: { include: ['tests/**/*.test.ts'] } })\n")
+  await writeFile(join(workspace, 'vitest.config.ts'), vitestConfig)
   const report = (message: string) => activity(trace.agent, projectId, 'Ticket ' + (ticketIndex + 1) + '/' + tickets.length + ' · ' + message)
   // Het antwoord deelt het contextvenster met de prompt. Begrens het zodat een lus niet tot de timeout doorgaat.
   const modelOptions = { trace, think: false, contextTokens, maxTokens: Math.floor(contextTokens / 2) }
@@ -87,8 +93,8 @@ export async function buildOnGitHub(input: {
   const verified: string[] = []
   for (const phase of ['implementation', 'tests'] as const) {
     const phaseFiles = files.filter(file => file.path.startsWith('tests/') === (phase === 'tests'))
-    const implementationPrompt = 'Schrijf Nuxt 4-code in TypeScript. Gebruik <script setup lang="ts"> in Vue-componenten. In Nuxt 4 wijst ~ naar de map app/, niet naar de reporoot. Importeer bestanden uit lib/ daarom met een relatief pad zoals ../lib/task en nooit met ~/lib. Importeer ref, computed en andere Vue-functies expliciet uit "vue". Importeer alleen bestanden die bestaan of in de geplande paden staan en verzin geen modules zoals ~/types. Begin direct met de code en herhaal het bestandspad niet.'
-    const testPrompt = 'Schrijf Vitest-tests voor de bestaande implementatie. Importeer describe, it en expect uit vitest. Importeer code met een relatief pad zoals ../lib/task. Gebruik geen ~ of @ in imports. Begin direct met de code en herhaal het bestandspad niet.'
+    const implementationPrompt = 'Schrijf Nuxt 4-code in TypeScript. Gebruik <script setup lang="ts"> in Vue-componenten. In Nuxt 4 wijst ~ naar de map app/, niet naar de reporoot. Importeer bestanden uit lib/ daarom met een relatief pad zoals ../lib/task en nooit met ~/lib. Importeer ref, computed en andere Vue-functies expliciet uit "vue". Importeer alleen bestanden die bestaan of in de geplande paden staan en verzin geen modules zoals ~/types. Gebruik alleen deze pakketten: ' + availablePackages.join(', ') + '. Begin direct met de code en herhaal het bestandspad niet.'
+    const testPrompt = 'Schrijf Vitest-tests voor de bestaande implementatie. De omgeving is happy-dom. describe, it, expect, vi en beforeEach zijn globaal beschikbaar. Test een Vue-component met mount uit @vue/test-utils. Zet vi.mock bovenaan het bestand. Importeer code met een relatief pad zoals ../lib/task. Gebruik geen ~ of @ in imports. Gebruik alleen deze pakketten: ' + availablePackages.join(', ') + '. Begin direct met de code en herhaal het bestandspad niet.'
     const checkName = phase === 'implementation' ? 'Nuxt-build' : 'Vitest'
     let passed = false
     let pending = phaseFiles
@@ -285,15 +291,17 @@ function cleanOutput(output: string) {
   return lines.slice(Math.max(first, 0)).join('\n').replace(/\n{3,}/g, '\n\n').trim()
 }
 
-// Zelfde foutkern = zelfde fout, ook als tijden, containernamen of lege regels verschillen.
+// Zelfde fout = dezelfde foutkop in hetzelfde bestand, ook als regelnummers, tijden of containernamen verschillen.
 export function errorSignature(output: string) {
-  return output.split('\n')
-    .filter(line => !/^\s*(?:Start at|Duration)\b/.test(line) && !/^Command failed:/.test(line))
-    .join('\n')
+  const normalize = (text: string) => text
     .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '')
     .replace(/\b\d{1,2}:\d{2}:\d{2}\b/g, '')
     .replace(/\b\d+(?:\.\d+)?\s?m?s\b/g, '')
-    .replace(/\s+/g, ' ').trim().slice(0, 600)
+    .replace(/\s+/g, ' ').trim()
+  const lines = output.split('\n').filter(line => !/^\s*(?:Start at|Duration)\b/.test(line) && !/^Command failed:/.test(line))
+  const headlines = [...new Set(lines.filter(line => /^\s*(?:[A-Za-z]*Error\b|ERROR\b|\[[\w:-]+\])/.test(line)).map(normalize))]
+  if (!headlines.length) return normalize(lines.join('\n')).slice(0, 600)
+  return (headlines.join(' | ') + ' @ ' + (locatedPaths(output)[0] ?? '')).slice(0, 600)
 }
 
 type PlannedFile = { path: string; purpose: string; exports: string[] }
@@ -371,6 +379,13 @@ function localTarget(from: string, specifier: string) {
   return null
 }
 
+function packageAllowed(specifier: string) {
+  // Nuxt-interne modules (#imports, #app) en Node-modules zijn altijd beschikbaar.
+  if (specifier.startsWith('#') || specifier.startsWith('node:') || builtinModules.includes(specifier.split('/')[0]!)) return true
+  const name = specifier.startsWith('@') ? specifier.split('/').slice(0, 2).join('/') : specifier.split('/')[0]!
+  return availablePackages.includes(name)
+}
+
 function importExists(known: Set<string>, target: string) {
   const extension = posix.extname(target)
   // Afbeeldingen en JSON worden hier niet gecontroleerd.
@@ -400,6 +415,9 @@ export async function precheck(workspace: string, written: PlannedFile[], planne
     for (const match of source.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*)(['"])([^'"\n]+)\1/g)) {
       const specifier = match[2]!
       const target = localTarget(path, specifier)
+      if (target === null && !packageAllowed(specifier)) {
+        fail("import '" + specifier + "' is geen beschikbaar pakket. Gebruik alleen: " + availablePackages.join(', ') + '. Schrijf andere functionaliteit zelf.')
+      }
       if (target !== null && !importExists(known, target)) {
         fail("import '" + specifier + "' verwijst naar " + target + ', dat niet bestaat. Importeer alleen bestaande of geplande bestanden en definieer ontbrekende types in dit bestand.')
       }
