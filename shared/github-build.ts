@@ -1,3 +1,4 @@
+import { stripTypeScriptTypes } from 'node:module'
 import { existsSync } from "node:fs"
 import { execFile } from 'node:child_process'
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
@@ -69,10 +70,27 @@ export async function buildOnGitHub(input: {
   const priorFailure = db.prepare('SELECT result FROM ticket_runs WHERE build_id = ? AND ticket_index = ?').get(buildId, ticketIndex)?.result
   let feedback = typeof priorFailure === 'string' ? priorFailure : ''
   let verified = false
-  for (let attempt = 1; attempt <= 3; attempt++) {
+  if (feedback.includes('SyntaxError: Unexpected identifier')) {
+    let repaired = false
+    for (const path of Object.keys(context)) {
+      if (!path.startsWith('tests/') || !path.endsWith('.mjs')) continue
+      const source = await readFile(join(workspace, path), 'utf8')
+      const fixed = normalizeTest(source)
+      if (fixed === source) continue
+      await writeFile(join(workspace, path), fixed)
+      repaired = true
+    }
+    if (repaired) {
+      activity(trace.agent, projectId, 'TypeScript-syntax uit .mjs-tests gehaald. Hertest zonder Ollama.')
+      const check = await verifyAttempt(workspace)
+      verified = check.passed
+      feedback = check.output
+    }
+  }
+  for (let attempt = 1; !verified && attempt <= 3; attempt++) {
     const result = await ask(
-      'Bouw dit ticket in de gedeelde Nuxt 4-app. Gebruik de bestaande code en behoud eerder gedrag. Geef alleen gewijzigde volledige bestanden als {files:[{path,content}]}. Gebruik app/ voor Nuxt, lib/ voor gedeelde logica en tests/ voor Node-tests met node:test en bestandsnamen eindigend op .test.mjs. Voeg minstens één echte test toe of pas een bestaande toetsbare test aan. Gebruik geen nieuwe dependencies. Herstel de fout uit feedback indien aanwezig.',
-      { brief, ticket, tickets, files: attempt === 1 ? context : await sourceContext(workspace), feedback },
+      'Bouw dit ticket in de gedeelde Nuxt 4-app. Gebruik de bestaande code en behoud eerder gedrag. Geef alleen gewijzigde volledige bestanden als {files:[{path,content}]}. Gebruik app/ voor Nuxt, lib/ voor gedeelde logica en tests/ voor Node-tests met node:test en bestandsnamen eindigend op .test.mjs. Schrijf .mjs-tests in JavaScript en gebruik alleen imports van waarden. Voeg minstens één echte test toe of pas een bestaande toetsbare test aan. Gebruik geen nieuwe dependencies. Herstel de fout uit feedback indien aanwezig.',
+      { brief, ticket, tickets, files: await sourceContext(workspace), feedback },
       { type: 'object', required: ['files'], properties: { files: {
         type: 'array', minItems: 1, maxItems: 12, items: { type: 'object', required: ['path', 'content'], properties: {
           path: { type: 'string' }, content: { type: 'string' },
@@ -88,18 +106,12 @@ export async function buildOnGitHub(input: {
     for (const file of files) {
       const destination = join(workspace, file.path)
       await mkdir(resolve(destination, '..'), { recursive: true })
-      await writeFile(destination, file.content)
+      await writeFile(destination, file.path.startsWith('tests/') && file.path.endsWith('.mjs') ? normalizeTest(file.content) : file.content)
     }
     activity(trace.agent, projectId, 'Nuxt-build en projecttests draaien in Docker.')
-    try {
-      feedback = await verify(workspace)
-      verified = true
-      break
-    } catch (failure) {
-      const error = failure as { code?: unknown; stderr?: string; stdout?: string; message?: string }
-      if (error.code !== 1) throw failure
-      feedback = [error.stderr, error.stdout, error.message].filter(Boolean).join('\n').slice(-8000)
-    }
+    const check = await verifyAttempt(workspace)
+    verified = check.passed
+    feedback = check.output
   }
   if (!verified) throw new Error(feedback || 'Geen geslaagde verificatie.')
   await git('add', '--', 'app', ...['lib', 'tests'].filter(dir => existsSync(join(workspace, dir))))
@@ -155,4 +167,24 @@ async function verify(workspace: string) {
     'sh', '-ec', 'cp -r /source/app /app; for dir in lib tests; do if [ -d /source/$dir ]; then cp -r /source/$dir /app; fi; done; cp /source/nuxt.config.ts /app; node --test --test-reporter=tap "tests/**/*.test.mjs" > /tmp/tests.tap || { cat /tmp/tests.tap; exit 1; }; cat /tmp/tests.tap; grep -Eq "^# pass [1-9][0-9]*$" /tmp/tests.tap; npm run build',
   ], { timeout: 180_000, maxBuffer: 256_000 })
   return stdout
+}
+
+function normalizeTest(source: string) {
+  if (!/\bimport\s+type\b|\bimport\s*\{[^}]*\btype\s+[\w$]+/.test(source)) return source
+  try {
+    return stripTypeScriptTypes(source)
+  } catch {
+    // Let the test runner report syntax that cannot be stripped.
+    return source
+  }
+}
+
+async function verifyAttempt(workspace: string) {
+  try {
+    return { passed: true, output: await verify(workspace) }
+  } catch (failure) {
+    const error = failure as { code?: unknown; stderr?: string; stdout?: string; message?: string }
+    if (error.code !== 1) throw failure
+    return { passed: false, output: [error.stderr, error.stdout, error.message].filter(Boolean).join('\n').slice(-8000) }
+  }
 }
