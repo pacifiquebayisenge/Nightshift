@@ -76,7 +76,7 @@ async function getProductReply(context: object, history: ChatMessage[]) {
     let reply: unknown
     try {
       const prompt = attempt === 0 ? instructions : instructions + ' Je vorige antwoord was onbruikbaar. Schrijf de concrete vraag zelf volledig uit als je verduidelijking nodig hebt.'
-      reply = await ask(prompt, context, schema, history)
+      reply = await ask(prompt, context, schema, { history, think: false })
     } catch {
       fail(502, 'Ollama gaf geen bruikbaar antwoord. Controleer de server en het model en probeer opnieuw.')
     }
