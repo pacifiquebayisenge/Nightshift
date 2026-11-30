@@ -585,7 +585,7 @@ export async function precheck(workspace: string, written: PlannedFile[], planne
         continue
       }
       const scripts = source.match(/<script\b[^>]*>/g) ?? []
-      if (scripts.some(tag => !/\bsetup\b/.test(tag))) { fail('<script> moet setup bevatten: <script setup lang="ts">.'); continue }
+      if (scripts.some(tag => !/\bsetup\b/.test(tag) || !/\blang=(["'])ts\1/.test(tag))) { fail('<script> moet setup en lang="ts" bevatten: <script setup lang="ts">.'); continue }
       const styles = source.match(/<style\b[^>]*>/g) ?? []
       if (styles.some(tag => !/\bscoped\b/.test(tag) || !/\blang=(["'])scss\1/.test(tag))) { fail('<style> moet scoped en lang="scss" hebben: <style scoped lang="scss">.'); continue }
     }
