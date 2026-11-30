@@ -1,10 +1,15 @@
 <script setup lang="ts">
+import {
+  ArrowUpRight, Check, Circle, ClipboardList, FolderClosed, LayoutGrid,
+  ListChecks, MessageCircle, MoonStar, Plus, Send, Sparkles,
+} from '@lucide/vue'
+
 type ProjectSummary = { id: string; title: string }
 type Project = ProjectSummary & {
   revision: number
   brief: string | null
   messages: { role: string; content: string }[]
-  events: { id: number; detail: string }[]
+  events: { id: number; detail: string; created_at: string }[]
   build: null | {
     status: string
     brief: string
@@ -19,8 +24,29 @@ const title = ref('')
 const message = ref('')
 const brief = ref('')
 const busy = ref(false)
+const activity = ref<'chat' | null>(null)
 const error = ref('')
 let poll: ReturnType<typeof setInterval> | undefined
+const projectName = ref<HTMLInputElement | null>(null)
+const columns = [
+  { id: 'todo', label: 'Te doen', icon: Circle },
+  { id: 'doing', label: 'In uitvoering', icon: LayoutGrid },
+  { id: 'review', label: 'Review', icon: ListChecks },
+  { id: 'done', label: 'Klaar', icon: Check },
+] as const
+
+const status = computed(() => {
+  switch (selected.value?.build?.status) {
+    case 'queued': return 'Planning in wachtrij'
+    case 'failed': return 'Planning mislukt'
+    case 'planned': return 'Tickets klaar om op te pakken'
+    default: return selected.value?.brief ? 'Brief klaar voor akkoord' : 'Idee bespreken'
+  }
+})
+
+function focusProjectName() {
+  projectName.value?.focus()
+}
 
 function show(project: Project) {
   selected.value = project
@@ -52,13 +78,15 @@ function create() {
   })
 }
 
-function send() {
-  return run(async () => {
+async function send() {
+  activity.value = 'chat'
+  await run(async () => {
     show(await $fetch<Project>('/api/projects', {
       method: 'POST', body: { action: 'chat', id: selected.value?.id, message: message.value },
     }))
     message.value = ''
   })
+  activity.value = null
 }
 
 function approve() {
@@ -83,79 +111,108 @@ onUnmounted(() => clearInterval(poll))
 </script>
 
 <template>
-  <header><strong>Night Shift</strong></header>
-  <main>
-    <aside>
-      <h2>Projecten</h2>
-      <form @submit.prevent="create">
+  <header class="site-header">
+    <div class="site-header-inner">
+      <div class="brand"><span class="brand-icon"><MoonStar :size="21" /></span> Night Shift</div>
+      <button class="btn tactile subtle" type="button" @click="focusProjectName"><Plus :size="17" /> Nieuw project</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <aside class="card projects">
+      <h2><FolderClosed :size="17" /> Projecten</h2>
+      <form class="project-form" @submit.prevent="create">
         <label for="name">Projectnaam</label>
-        <input id="name" v-model="title" maxlength="120" required>
-        <button :disabled="busy">Nieuw project</button>
+        <input id="name" ref="projectName" v-model="title" class="input field" placeholder="Bijv. Credits Shop" maxlength="120" required>
+        <button class="btn tactile lavender" :disabled="busy || !title.trim()"><Plus :size="17" /> Aanmaken</button>
       </form>
-      <button v-for="item in projects" :key="item.id" class="project" :disabled="busy" :aria-current="selected?.id === item.id ? 'true' : undefined" @click="open(item.id)">{{ item.title }}</button>
+      <nav v-if="projects?.length" class="project-list" aria-label="Projecten">
+        <button
+          v-for="item in projects" :key="item.id" class="project-link"
+          :disabled="busy" :aria-current="selected?.id === item.id ? 'true' : undefined" @click="open(item.id)"
+        >
+          <FolderClosed :size="16" /><span>{{ item.title }}</span><ArrowUpRight :size="15" />
+        </button>
+      </nav>
     </aside>
-    <article>
-      <p v-if="error" role="alert" class="error">{{ error }}</p>
-      <template v-if="selected">
-        <h1>{{ selected.title }}</h1>
-        <section>
-          <h2>Product Manager</h2>
-          <div v-for="(entry, index) in selected.messages" :key="index" class="message">
-            <strong>{{ entry.role === 'user' ? 'Jij' : 'Product Manager' }}</strong>
-            <p>{{ entry.content }}</p>
+
+    <article class="project-content">
+      <p v-if="error" class="alert error-box" role="alert">{{ error }}</p>
+      <Transition name="panel" mode="out-in">
+        <section v-if="!selected" key="welcome" class="welcome">
+          <div class="welcome-copy">
+            <h1>Wat gaan we bouwen?</h1>
+            <p>Maak een project aan en bespreek je idee met je Product Manager.</p>
+            <button class="btn tactile mint" type="button" @click="focusProjectName">Start een project <ArrowUpRight :size="17" /></button>
           </div>
-          <form v-if="!selected.build" @submit.prevent="send">
-            <label for="message">Jouw bericht</label>
-            <textarea id="message" v-model="message" rows="3" maxlength="8000" required />
-            <button :disabled="busy || !message.trim()">Verstuur</button>
-            <span v-if="busy" role="status">Even wachten…</span>
-          </form>
+          <div class="orbit" aria-hidden="true">
+            <span class="orbit-track"></span>
+            <span class="orbit-moon"><MoonStar :size="38" :stroke-width="1.6" /></span>
+            <Sparkles class="orbit-sparkle top" :size="25" />
+            <Sparkles class="orbit-sparkle bottom" :size="18" />
+          </div>
         </section>
-        <section v-if="selected.brief || selected.build">
-          <h2>Productbrief</h2>
-          <textarea v-model="brief" aria-label="Productbrief" rows="10" maxlength="24000" :readonly="!!selected.build" />
-          <button v-if="!selected.build" :disabled="busy || !brief.trim()" @click="approve">Start bouw</button>
-        </section>
-        <section v-if="selected.build">
-          <h2>Tickets</h2>
-          <p v-if="selected.build.status === 'queued'" role="status">De planning staat klaar voor de worker.</p>
-          <p v-if="selected.build.error" role="alert" class="error">{{ selected.build.error }}</p>
-          <ol v-if="selected.build.tickets.length">
-            <li v-for="(ticket, index) in selected.build.tickets" :key="index">
-              <strong>{{ ticket.title }}</strong>
-              <ul><li v-for="(criterion, number) in ticket.criteria" :key="number">{{ criterion }}</li></ul>
-            </li>
-          </ol>
-        </section>
-        <section>
-          <h2>Logboek</h2>
-          <ul><li v-for="entry in selected.events" :key="entry.id">{{ entry.detail }}</li></ul>
-        </section>
-      </template>
-      <h1 v-else>Open of maak een project</h1>
+
+        <div v-else :key="selected.id" class="project-view">
+          <header class="project-heading">
+            <h1>{{ selected.title }}</h1>
+            <span class="badge status" role="status"><span class="status-dot"></span>{{ status }}</span>
+          </header>
+
+          <div class="conversation-grid">
+            <section class="card surface">
+              <h2><span class="section-icon lavender"><MessageCircle :size="18" /></span> Product Manager</h2>
+              <p v-if="!selected.messages.length" class="muted">Beschrijf de app die je wilt bouwen.</p>
+              <TransitionGroup name="message" tag="div" class="messages" aria-live="polite">
+                <div v-for="(entry, index) in selected.messages" :key="index" class="bubble" :class="{ own: entry.role === 'user' }">
+                  <strong>{{ entry.role === 'user' ? 'Jij' : 'Product Manager' }}</strong>
+                  <p>{{ entry.content }}</p>
+                </div>
+              </TransitionGroup>
+              <form v-if="!selected.build" class="composer" @submit.prevent="send">
+                <label for="message">Jouw bericht</label>
+                <textarea id="message" v-model="message" class="textarea field" rows="3" maxlength="8000" required />
+                <div class="action-row">
+                  <button class="btn tactile lavender" :disabled="busy || !message.trim()">Verstuur <Send :size="15" /></button>
+                  <span v-if="busy && activity === 'chat'" class="thinking" role="status"><i></i><i></i><i></i> PM denkt na</span>
+                </div>
+              </form>
+            </section>
+
+            <section v-if="selected.brief || selected.build" class="card surface brief-card">
+              <h2><span class="section-icon mint"><ClipboardList :size="18" /></span> Productbrief</h2>
+              <textarea v-model="brief" class="textarea field" aria-label="Productbrief" rows="10" maxlength="24000" :readonly="!!selected.build" />
+              <button v-if="!selected.build" class="btn tactile mint" :disabled="busy || !brief.trim()" @click="approve">Start planning <ArrowUpRight :size="17" /></button>
+            </section>
+          </div>
+
+          <section v-if="selected.build" class="board-section">
+            <h2><span class="section-icon peach"><LayoutGrid :size="18" /></span> Ticketbord</h2>
+            <p v-if="selected.build.status === 'queued'" class="muted" role="status">De planning staat klaar voor de worker.</p>
+            <p v-if="selected.build.error" class="alert error-box" role="alert">{{ selected.build.error }}</p>
+            <div class="board">
+              <section v-for="column in columns" :key="column.id" class="board-column" :class="column.id">
+                <h3><component :is="column.icon" :size="14" />{{ column.label }}<span class="badge count">{{ column.id === 'todo' ? selected.build.tickets.length : 0 }}</span></h3>
+                <TransitionGroup v-if="column.id === 'todo'" name="message" tag="div" class="ticket-list">
+                  <details v-for="(ticket, index) in selected.build.tickets" :key="index" class="ticket">
+                    <summary>{{ ticket.title }}</summary>
+                    <p>Acceptatiecriteria</p>
+                    <ul><li v-for="(criterion, number) in ticket.criteria" :key="number">{{ criterion }}</li></ul>
+                  </details>
+                </TransitionGroup>
+                <p v-if="column.id !== 'todo' || !selected.build.tickets.length" class="empty-column">Geen tickets</p>
+              </section>
+            </div>
+          </section>
+
+          <section class="card surface journal">
+            <h2><span class="section-icon peach"><ListChecks :size="18" /></span> Logboek</h2>
+            <ol>
+              <li v-for="entry in selected.events" :key="entry.id"><span class="event-dot"></span>{{ entry.detail }}</li>
+            </ol>
+          </section>
+        </div>
+      </Transition>
     </article>
   </main>
 </template>
-
-<style>
-:root { font: 16px/1.6 system-ui, sans-serif; color: #232537; background: #f7f7fb; }
-body { margin: 0; }
-header { padding: 1rem max(1.25rem, calc((100% - 68rem)/2)); background: #242443; color: #fff; letter-spacing: .05em; }
-main { display: grid; grid-template-columns: 15rem minmax(0, 1fr); gap: 1.5rem; margin: 2rem auto; max-width: 68rem; padding: 0 1.25rem; }
-aside, section { border: 1px solid #dedee9; border-radius: .85rem; padding: 1rem 1.25rem; background: white; }
-aside { align-self: start; }
-section { margin: 1rem 0; }
-h1, h2 { line-height: 1.2; }
-h2 { margin-top: 0; font-size: 1.15rem; }
-label { display: block; font-weight: 600; }
-input, textarea { display: block; box-sizing: border-box; width: 100%; font: inherit; padding: .55rem; border: 1px solid #aaaabd; border-radius: .4rem; }
-textarea { resize: vertical; }
-button { margin: .55rem .5rem 0 0; border: 0; border-radius: .45rem; padding: .5rem .9rem; font: inherit; cursor: pointer; background: #47408b; color: white; }
-button:disabled { opacity: .55; cursor: default; }
-.project { display: block; width: 100%; text-align: left; background: #efedf8; color: #2b2457; overflow-wrap: anywhere; }
-.project[aria-current="true"] { box-shadow: inset 0 0 0 2px #574ba4; }
-.message { padding: .65rem .85rem; margin: .65rem 0; background: #f5f4fa; border-radius: .5rem; }
-.message p { white-space: pre-wrap; overflow-wrap: anywhere; margin: .25rem 0; }
-.error { color: #9d2636; }
-@media (max-width: 650px) { main { grid-template-columns: 1fr; } }
-</style>
