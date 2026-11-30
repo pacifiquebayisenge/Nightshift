@@ -25,7 +25,8 @@ const image = 'nightshift-nuxt:' + createHash('sha256').update(dependencies).dig
 const availablePackages = [...Object.keys(packageJson.dependencies), ...Object.keys(packageJson.devDependencies)]
 const vitestConfig = "import { defineConfig } from 'vitest/config'\nimport vue from '@vitejs/plugin-vue'\nexport default defineConfig({ plugins: [vue()], test: { environment: 'happy-dom', globals: true, include: ['tests/**/*.test.ts'] } })\n"
 const startInstructions = '`pnpm install` gevolgd door `pnpm dev`. De app draait op http://localhost:3000.\nTests draaien met `pnpm test`.\nInstalleer pnpm ' + pnpmVersion + ' met `corepack enable` of `npm install -g pnpm@' + pnpmVersion + '`.\n'
-const filePattern = /^(?:app|tests|lib)\/(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+$/
+const segment = '\\[?[a-zA-Z0-9_-]+\\]?'
+const filePattern = new RegExp('^(?:app|tests|lib)/(?:' + segment + '/)*' + segment + '(?:\\.[a-zA-Z0-9_-]+)+$')
 const allowed = (path: string) => filePattern.test(path) && (path.startsWith('tests/') ? path.endsWith('.test.ts') : /\.(vue|ts|css)$/.test(path))
 
 export async function buildOnGitHub(input: {
@@ -64,8 +65,10 @@ export async function buildOnGitHub(input: {
     await writeFile(join(workspace, '.gitignore'), 'node_modules/\n.nuxt/\n.output/\n')
     await writeFile(join(workspace, 'README.md'), '# ' + target.name + '\n\n' + brief + '\n\n## Lokaal starten\n\n' + startInstructions)
     await mkdir(join(workspace, 'app'), { recursive: true })
-    await writeFile(join(workspace, 'app/app.vue'), '<template><main>Project in opbouw</main></template>\n')
-    await git('add', '--', 'package.json', 'nuxt.config.ts', '.gitignore', 'README.md', 'app/app.vue')
+    await mkdir(join(workspace, 'app/pages'), { recursive: true })
+    await writeFile(join(workspace, 'app/app.vue'), '<template>\n  <NuxtPage />\n</template>\n')
+    await writeFile(join(workspace, 'app/pages/index.vue'), '<template><main>Project in opbouw</main></template>\n')
+    await git('add', '--', 'package.json', 'nuxt.config.ts', '.gitignore', 'README.md', 'app/app.vue', 'app/pages/index.vue')
     await git('-c', 'user.name=Night Shift', '-c', 'user.email=nightshift@users.noreply.github.com', 'commit', '-m', 'Initialize Nuxt project')
   }
   await push('master')
@@ -93,8 +96,8 @@ export async function buildOnGitHub(input: {
   const verified: string[] = []
   for (const phase of ['implementation', 'tests'] as const) {
     const phaseFiles = files.filter(file => file.path.startsWith('tests/') === (phase === 'tests'))
-    const implementationPrompt = 'Houd het bestand compact en onder ' + maxFileChars + ' tekens. Schrijf Nuxt 4-code in TypeScript. Gebruik <script setup lang="ts"> in Vue-componenten. In Nuxt 4 wijst ~ naar de map app/, niet naar de reporoot. Importeer bestanden uit lib/ daarom met een relatief pad zoals ../lib/task en nooit met ~/lib. Importeer ref, computed en andere Vue-functies expliciet uit "vue". Importeer alleen bestanden die bestaan of in de geplande paden staan en verzin geen modules zoals ~/types. Gebruik alleen deze pakketten: ' + availablePackages.join(', ') + '. Begin direct met de code en herhaal het bestandspad niet.'
-    const testPrompt = 'Houd het bestand compact en onder ' + maxFileChars + ' tekens. Schrijf Vitest-tests voor de bestaande implementatie. De omgeving is happy-dom. describe, it, expect, vi en beforeEach zijn globaal beschikbaar. Test een Vue-component met mount uit @vue/test-utils. Zet vi.mock bovenaan het bestand. Importeer code met een relatief pad zoals ../lib/task. Gebruik geen ~ of @ in imports. Gebruik alleen deze pakketten: ' + availablePackages.join(', ') + '. Begin direct met de code en herhaal het bestandspad niet.'
+    const implementationPrompt = 'Houd het bestand compact en onder ' + maxFileChars + ' tekens. Schrijf Nuxt 4-code in TypeScript. Gebruik <script setup lang="ts"> in Vue-componenten. Schermen zijn pagina’s in app/pages (Nuxt file-based routing: app/pages/index.vue is /, app/pages/tasks/[id].vue is /tasks/:id). Houd pagina’s dun en zet de eigenlijke UI in componenten in app/components. app/app.vue bevat alleen <NuxtPage /> (en eventueel <NuxtLayout>) en nooit paginainhoud. Navigeer met <NuxtLink to="/pad"> of navigateTo. Eén bestand heeft één verantwoordelijkheid en blijft kort. Verplaats extra logica naar een eigen bestand in lib/ of app/composables/. In Nuxt 4 wijst ~ naar de map app/, niet naar de reporoot. Importeer bestanden uit lib/ daarom met een relatief pad zoals ../lib/task en nooit met ~/lib. Importeer ref, computed en andere Vue-functies expliciet uit "vue". Importeer alleen bestanden die bestaan of in de geplande paden staan en verzin geen modules zoals ~/types. Gebruik alleen deze pakketten: ' + availablePackages.join(', ') + '. Begin direct met de code en herhaal het bestandspad niet.'
+    const testPrompt = 'Houd het bestand compact en onder ' + maxFileChars + ' tekens. Schrijf Vitest-tests voor de bestaande implementatie. De omgeving is happy-dom. describe, it, expect, vi en beforeEach zijn globaal beschikbaar. Test een Vue-component met mount uit @vue/test-utils en zet global: { stubs: { NuxtLink: true } } bij componenten die NuxtLink gebruiken. Test pagina’s niet zelf, maar de componenten en lib-functies erachter. Zet vi.mock bovenaan het bestand. Importeer code met een relatief pad zoals ../lib/task. Gebruik geen ~ of @ in imports. Gebruik alleen deze pakketten: ' + availablePackages.join(', ') + '. Begin direct met de code en herhaal het bestandspad niet.'
     const checkName = phase === 'implementation' ? 'Nuxt-build' : 'Vitest'
     let passed = false
     let pending = phaseFiles
@@ -114,6 +117,7 @@ export async function buildOnGitHub(input: {
       }
     }
     let lastSignature = ''
+    const splitDone = new Set<string>()
     for (let attempt = 1; !passed && attempt <= 3; attempt++) {
       const assertionRepair = phase === 'tests' && /\bAssertionError\b/.test(feedback)
       if (assertionRepair) {
@@ -145,7 +149,7 @@ export async function buildOnGitHub(input: {
         await mkdir(resolve(destination, '..'), { recursive: true })
         await writeFile(destination, output)
       }
-      if (pending.some(file => !file.path.startsWith('tests/'))) await fixRootLibImports(workspace, pending, report)
+      await fixRootLibImports(workspace, pending, report)
       // Snelle controle vóór Docker: kapotte bestanden en ontbrekende imports kosten hier geen buildtijd.
       const problems = await precheck(workspace, pending, files)
       if (problems.length) {
@@ -158,6 +162,16 @@ export async function buildOnGitHub(input: {
         }
         lastSignature = signature
         pending = filesAt(files, problems.map(problem => problem.path))
+        // Een te groot bestand wordt eerst in kleinere bestanden verdeeld. Compacter vragen volstaat niet voor een klein model.
+        for (const big of problems.filter(problem => problem.size && !splitDone.has(problem.path))) {
+          splitDone.add(big.path)
+          const added = await splitFile(workspace, big.path, files, modelOptions, report)
+          for (const file of added) { phaseFiles.push(file) }
+          if (added.length) {
+            pending = [...added, ...pending.filter(file => !added.includes(file))]
+            lastSignature = ''
+          }
+        }
         if (attempt < 3) report('Herstelbestanden: ' + pending.map(file => file.path).join(', '))
         continue
       }
@@ -312,6 +326,40 @@ export function errorSignature(output: string) {
 
 type PlannedFile = { path: string; purpose: string; exports: string[] }
 
+// Vraagt het model een te groot bestand te verdelen. Het oorspronkelijke pad blijft bestaan en gebruikt de nieuwe bestanden.
+export async function splitFile(workspace: string, path: string, files: PlannedFile[], options: Parameters<typeof ask>[3], report: (message: string) => void) {
+  const original = files.find(file => file.path === path)
+  if (!original) return []
+  const source = await readFile(join(workspace, path), 'utf8')
+  const exported = source.split('\n').filter(line => /^\s*export\b/.test(line)).join('\n').slice(0, 1500)
+  const schema = { type: 'object', required: ['files'], properties: { files: {
+    type: 'array', minItems: 2, maxItems: 4, items: { type: 'object', required: ['path', 'purpose'], properties: {
+      path: { type: 'string' }, purpose: { type: 'string' }, exports: { type: 'array', items: { type: 'string' } },
+    } },
+  } } }
+  report(path + ' is te groot (' + source.length + ' tekens). Verdelen in kleinere bestanden.')
+  const taken = new Set([...files.map(file => file.path), ...await sourcePaths(workspace)])
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const answer = await ask(
+      'Het bestand ' + path + ' is te groot. Bedenk 2 tot 4 NIEUWE kleinere bestanden (andere paden, .ts of .vue, in app/ of lib/) waarin de logica of UI verdeeld wordt, elk met één verantwoordelijkheid en maximaal 150 regels. ' +
+      'Het bestand ' + path + ' blijft bestaan als dun bestand dat de nieuwe bestanden gebruikt en zijn huidige exports behoudt. Geef geen code.',
+      { path, purpose: original.purpose, currentExports: exported, outline: source.slice(0, 1800), bestaandePaden: [...taken] }, schema, options,
+    ) as { files?: Partial<PlannedFile>[] } | null
+    const created = answer?.files
+    if (Array.isArray(created) && created.length >= 2 && created.length <= 4
+      && created.every(file => typeof file?.path === 'string' && typeof file.purpose === 'string' && allowed(file.path) && !file.path.startsWith('tests/') && !taken.has(file.path))
+      && new Set(created.map(file => file.path)).size === created.length) {
+      const added = created.map(file => ({ path: file.path!, purpose: file.purpose!, exports: Array.isArray(file.exports) ? file.exports.filter(name => typeof name === 'string') : [] }))
+      files.splice(files.indexOf(original), 0, ...added)
+      original.purpose = 'Dun bestand dat ' + added.map(file => file.path).join(', ') + ' gebruikt en de bestaande exports behoudt. ' + original.purpose
+      report('Nieuwe bestanden: ' + added.map(file => file.path).join(', '))
+      return added
+    }
+  }
+  report('Verdelen is niet gelukt. Het bestand wordt compacter herschreven.')
+  return []
+}
+
 async function planImplementation(
   ticket: { title: string; criteria: string[] },
   paths: string[],
@@ -320,18 +368,18 @@ async function planImplementation(
 ): Promise<PlannedFile[]> {
   let feedback = ''
   const schema = { type: 'object', required: ['files'], properties: { files: {
-    type: 'array', minItems: 1, maxItems: 7, items: { type: 'object', required: ['path', 'purpose'], properties: {
+    type: 'array', minItems: 1, maxItems: 5, items: { type: 'object', required: ['path', 'purpose'], properties: {
       path: { type: 'string' }, purpose: { type: 'string' }, exports: { type: 'array', items: { type: 'string' } },
     } },
   } } }
   for (let attempt = 1; attempt <= 3; attempt++) {
     const answer = await ask(
-      'Plan alleen implementatiebestanden voor dit ticket in afhankelijkheidsvolgorde. Gebruik paden zoals lib/task.ts of app/app.vue. Hergebruik bestaande paden. Geef elk bestand een doel en, indien van toepassing, de namen van publieke exports. Geef geen code of testbestanden.',
+      'Plan alleen implementatiebestanden voor dit ticket in afhankelijkheidsvolgorde. Gebruik paden zoals lib/task.ts, app/components/TaskList.vue of app/pages/index.vue. Elk scherm is een pagina in app/pages (Nuxt file-based routing); app/app.vue blijft <NuxtPage /> en krijgt nooit paginainhoud. Maak kleine bestanden met één verantwoordelijkheid: maximaal 150 regels per bestand en liefst 2 tot 4 bestanden per ticket. Splits grotere onderdelen in meerdere bestanden (lib/, app/composables/, app/components/). Hergebruik bestaande paden. Geef elk bestand een doel en, indien van toepassing, de namen van publieke exports. Geef geen code of testbestanden.',
       { ticket, paths, feedback }, schema, options,
     ) as { files?: Partial<PlannedFile>[] } | null
     const files = answer?.files
-    if (!Array.isArray(files) || files.length < 1 || files.length > 7) {
-      feedback = 'Geef een lijst met 1 tot 7 implementatiebestanden.'
+    if (!Array.isArray(files) || files.length < 1 || files.length > 5) {
+      feedback = 'Geef een lijst met 1 tot 5 kleine implementatiebestanden. Is het ticket te groot, plan dan alleen het eerste samenhangende deel.'
     } else if (files.some(file => typeof file?.path !== 'string' || !allowed(file.path) || file.path.startsWith('tests/'))) {
       feedback = 'Gebruik alleen .ts-, .vue- of .css-paden in app/ of lib/, zonder ./ ervoor.'
     } else if (new Set(files.map(file => file.path)).size !== files.length) {
@@ -347,7 +395,7 @@ async function planImplementation(
   throw new Error('Ongeldig bestandenplan na drie pogingen. ' + feedback)
 }
 
-const locationPattern = /(?:^|[\s('"`])(?:file:\/\/)?(?:\/app\/)?((?:app|lib|tests)\/[\w./-]+\.(?:vue|ts|css))(?:\?[^\s\]]+?)?(?::\d+|\s*\(\d+[:,])/gm
+const locationPattern = /(?:^|[\s('"`])(?:file:\/\/)?(?:\/app\/)?((?:app|lib|tests)\/[\w./\[\]-]+\.(?:vue|ts|css))(?:\?[^\s\]]+?)?(?::\d+|\s*\(\d+[:,])/gm
 const locatedPaths = (output: string) => Array.from(output.matchAll(locationPattern), match => match[1]!)
 
 function repairFiles(files: PlannedFile[], output: string) {
@@ -403,12 +451,12 @@ function importExists(known: Set<string>, target: string) {
 
 export async function precheck(workspace: string, written: PlannedFile[], planned: PlannedFile[]) {
   const known = new Set([...await sourcePaths(workspace), ...planned.map(file => file.path)])
-  const problems: { path: string; message: string }[] = []
+  const problems: { path: string; message: string; size?: boolean }[] = []
   for (const { path } of written) {
     const destination = join(workspace, path)
     if (!existsSync(destination)) continue
     const source = await readFile(destination, 'utf8')
-    const fail = (message: string) => problems.push({ path, message: path + ': ' + message })
+    const fail = (message: string, size = false) => problems.push({ path, message: path + ': ' + message, size })
     if (path.endsWith('.ts') && /^\s*<(?:script|template|style)\b/m.test(source)) {
       fail('bevat Vue-code (<script>, <template> of <style>). Zet Vue-code alleen in .vue-bestanden en schrijf hier pure TypeScript.')
       continue
@@ -419,7 +467,11 @@ export async function precheck(workspace: string, written: PlannedFile[], planne
       else if (count(/<template[\s>]/g) !== count(/<\/template>/g) || count(/<script[\s>]/g) !== count(/<\/script>/g)) fail('heeft een niet-gesloten <template> of <script>. Sluit alle blokken.')
     }
     if (source.length > maxFileChars) {
-      fail('is te groot (' + source.length + ' tekens, maximaal ' + maxFileChars + '). Schrijf compacter: minder helpers, geen dubbele code, geen lange commentaren. Houd alle bestaande exports.')
+      fail('is te groot (' + source.length + ' tekens, maximaal ' + maxFileChars + '). Schrijf compacter: minder helpers, geen dubbele code, geen lange commentaren. Houd alle bestaande exports.', true)
+      continue
+    }
+    if (path === 'app/app.vue' && (source.length > 1500 || !/<(?:NuxtPage|RouterView)\b/.test(source))) {
+      fail('moet een korte shell zijn met <NuxtPage />. Zet schermen en paginainhoud in app/pages/*.vue en componenten in app/components.')
       continue
     }
     for (const match of source.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*)(['"])([^'"\n]+)\1/g)) {
@@ -436,20 +488,29 @@ export async function precheck(workspace: string, written: PlannedFile[], planne
   return problems
 }
 
-async function fixRootLibImports(workspace: string, files: PlannedFile[], report: (message: string) => void) {
+export async function fixRootLibImports(workspace: string, files: PlannedFile[], report: (message: string) => void) {
   const present = new Set(await sourcePaths(workspace))
   let changed = false
   for (const { path } of files) {
-    if (!path.startsWith('app/') || !/\.(ts|vue)$/.test(path) || !present.has(path)) continue
+    if (!/\.(ts|vue)$/.test(path) || !present.has(path)) continue
     const destination = join(workspace, path)
     const source = await readFile(destination, 'utf8')
-    const fixed = source.replace(/(\bfrom\s*|^\s*import\s*)(['"])([~@]\/lib\/[\w./-]+)\2/gm,
+    const fixed = (path.startsWith('app/') ? source.replace(/(\bfrom\s*|^\s*import\s*)(['"])([~@]\/lib\/[\w./-]+)\2/gm,
       (original, prefix: string, quote: string, specifier: string) => {
         const rootPath = specifier.slice(2)
         if (!/^lib\/(?:[\w-]+\/)*[\w.-]+$/.test(rootPath)) return original
         const candidates = [rootPath, rootPath + '.ts', rootPath + '/index.ts']
         if (candidates.some(file => present.has('app/' + file)) || !candidates.some(file => present.has(file))) return original
         const local = relative(dirname(path), rootPath)
+        return prefix + quote + (local.startsWith('.') ? local : './' + local) + quote
+      }) : source).replace(/(\bfrom\s*|^\s*import\s*)(['"])(\.\.?\/[\w./\[\]-]+)\2/gm,
+      (original, prefix: string, quote: string, specifier: string) => {
+        // Het model telt soms één map te veel of te weinig in een relatief pad. Herstel het als er één duidelijke kandidaat is.
+        if (importExists(present, localTarget(path, specifier)!)) return original
+        const tail = specifier.replace(/^(?:\.\.?\/)+/, '').replace(/\.m?js$/, '')
+        const matches = [...present].filter(file => !file.startsWith('tests/') && file !== path && file.replace(/\.ts$/, '').endsWith(tail) && (file.replace(/\.ts$/, '') === tail || file.replace(/\.ts$/, '').endsWith('/' + tail)))
+        if (matches.length !== 1) return original
+        const local = relative(dirname(path), matches[0]!.replace(/\.ts$/, ''))
         return prefix + quote + (local.startsWith('.') ? local : './' + local) + quote
       })
     if (fixed === source) continue

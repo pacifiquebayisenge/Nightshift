@@ -6,7 +6,7 @@ import { db, log, transaction } from './shared/db.ts'
 import { ask } from './shared/model.ts'
 
 const ticketSchema = {
-  type: 'array', minItems: 1, maxItems: 20,
+  type: 'array', minItems: 1, maxItems: 30,
   items: {
     type: 'object', required: ['title', 'criteria'],
     properties: {
@@ -22,10 +22,10 @@ async function plan(build: { id: string; project_id: string; brief: string }) {
   try {
     if (!hasBriefBody(build.brief)) throw new Error('Deze productbrief heeft geen uitgewerkte inhoud. Heropen de brief en vul de eisen aan.')
     const tickets = await ask(
-      'Je bent de Project Manager van Night Shift. Zet de goedgekeurde brief om in concrete tickets, in uitvoeringsvolgorde. Geef per ticket een titel en toetsbare acceptatiecriteria. Schrijf in de taal van de productbrief.',
+      'Je bent de Project Manager van Night Shift. Zet de goedgekeurde brief om in concrete tickets, in uitvoeringsvolgorde. Maak de tickets klein: één ticket is één samenhangend onderdeel dat een ontwikkelaar met een klein taalmodel in 2 tot 4 korte bestanden (elk maximaal 150 regels) kan bouwen, zoals één pagina, één component of één stuk logica. Splits grote onderdelen liever in meerdere tickets. Maak liever 10 kleine tickets dan 4 grote. De app gebruikt Nuxt file-based routing: elk scherm is een eigen pagina in app/pages, dus plan elke pagina als apart ticket. Geef per ticket een titel en maximaal 4 toetsbare acceptatiecriteria. Schrijf in de taal van de productbrief.',
       { brief: build.brief }, ticketSchema, { trace },
     )
-    if (!Array.isArray(tickets) || !tickets.length || tickets.length > 20 || !tickets.every(
+    if (!Array.isArray(tickets) || !tickets.length || tickets.length > 30 || !tickets.every(
       ticket => typeof ticket?.title === 'string' && ticket.title.trim() && Array.isArray(ticket.criteria)
         && ticket.criteria.length > 0 && ticket.criteria.every((criterion: unknown) => typeof criterion === 'string' && criterion.trim()),
     )) throw new Error('De planner gaf ongeldige tickets terug.')
