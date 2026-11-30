@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync } from "node:fs"
 import { execFile } from 'node:child_process'
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
-import { dirname, join, relative, resolve } from 'node:path'
+import { dirname, join, relative, resolve, posix } from 'node:path'
 import { promisify } from 'node:util'
 import { ask, contextTokens } from './model.ts'
 import { activity } from './activity.ts'
@@ -79,7 +79,7 @@ export async function buildOnGitHub(input: {
   files.push({ path: 'tests/ticket-' + (ticketIndex + 1) + '.test.ts', purpose: 'Test de acceptatiecriteria van dit ticket met Vitest.', exports: [] })
   report('Bestandenplan: ' + files.map(file => file.path).join(', '))
   const priorFailure = db.prepare('SELECT result FROM ticket_runs WHERE build_id = ? AND ticket_index = ?').get(buildId, ticketIndex)?.result
-  let feedback = typeof priorFailure === 'string' ? priorFailure : ''
+  let feedback = typeof priorFailure === 'string' ? cleanDiagnostics(priorFailure) : ''
   const verified: string[] = []
   for (const phase of ['implementation', 'tests'] as const) {
     const phaseFiles = files.filter(file => file.path.startsWith('tests/') === (phase === 'tests'))
@@ -106,11 +106,19 @@ export async function buildOnGitHub(input: {
     }
     let lastSignature = ''
     for (let attempt = 1; !passed && attempt <= 3; attempt++) {
+      const assertionRepair = phase === 'tests' && /\bAssertionError\b/.test(feedback)
+      if (assertionRepair) {
+        pending = await assertionSources(workspace, files, feedback)
+        if (!pending.length) throw new Error('tests: Geen betrokken implementatiebestand gevonden. De falende test blijft behouden.\n' + feedback)
+        report('Vitest-assertion · test behouden · herstel: ' + pending.map(file => file.path).join(', '))
+      }
       for (const file of pending) {
         report('Schrijft ' + file.path + ' · poging ' + attempt + '/3.')
         const context = await sourceContext(workspace, file.path, files, contextTokens)
         const response = await ask(
-          purpose + ' Geef alleen de volledige broncode als platte tekst, zonder uitleg. Volg de geplande exports en bestaande interfaces. Behoud bestaand gedrag. Verwijder of versoepel geen geldige assertions om een test te laten slagen.',
+          (assertionRepair
+            ? 'Herstel de TypeScript-implementatie op basis van het ticket en de falende test. Controleer de argumenten en het verwachte gedrag. Laat de test ongewijzigd.'
+            : purpose) + ' Geef alleen de volledige broncode als platte tekst, zonder uitleg. Volg de geplande exports en bestaande interfaces. Behoud bestaand gedrag. Verwijder of versoepel geen geldige assertions om een test te laten slagen.',
           [
             'Ticket: ' + JSON.stringify(ticket).slice(0, 1800),
             'Te schrijven bestand en exports: ' + JSON.stringify(file).slice(0, 800),
@@ -129,11 +137,17 @@ export async function buildOnGitHub(input: {
         await mkdir(resolve(destination, '..'), { recursive: true })
         await writeFile(destination, output)
       }
-      if (phase === 'implementation') await fixRootLibImports(workspace, pending, report)
+      if (phase === 'implementation' || assertionRepair) await fixRootLibImports(workspace, pending, report)
       report(checkName + ' gestart in Docker.')
       const check = await verifyAttempt(workspace, phase)
       feedback = check.output
       if (check.passed) {
+        if (assertionRepair) {
+          report('Nuxt-build na herstel van de implementatie.')
+          const build = await verifyAttempt(workspace, 'implementation')
+          if (!build.passed) throw new Error('implementation: ' + build.output)
+          report('Nuxt-build geslaagd.')
+        }
         passed = true
         verified.push(checkName + ' geslaagd:\n' + check.output.slice(-2000))
         report(checkName + ' geslaagd.')
@@ -147,7 +161,7 @@ export async function buildOnGitHub(input: {
       }
       lastSignature = signature
       pending = repairFiles(phaseFiles, feedback)
-      if (attempt < 3) report('Herstelbestanden: ' + pending.map(file => file.path).join(', '))
+      if (attempt < 3 && !(phase === 'tests' && /\bAssertionError\b/.test(feedback))) report('Herstelbestanden: ' + pending.map(file => file.path).join(', '))
     }
     if (!passed) throw new Error(phase + ': ' + feedback)
     feedback = phase === 'implementation' && typeof priorFailure === 'string' && priorFailure.startsWith('tests:')
@@ -222,7 +236,7 @@ async function verify(workspace: string, phase: 'implementation' | 'tests') {
   }
   const container = 'nightshift-check-' + randomUUID()
   const { stdout } = await exec('docker', [
-    'run', '--rm', '--name', container, '--network', 'none', '--cap-drop', 'ALL',
+    'run', '--rm', '--name', container, '--network', 'none', '-e', 'NO_COLOR=1', '--cap-drop', 'ALL',
     '--security-opt', 'no-new-privileges', '--pids-limit', '128', '--memory', '1536m', '--cpus', '2',
     '--mount', 'type=bind,src=' + workspace + ',dst=/source,readonly', image,
     'sh', '-ec', 'cp -r /source/app /app; for dir in lib tests; do if [ -d /source/$dir ]; then cp -r /source/$dir /app; fi; done; cp /source/nuxt.config.ts /source/vitest.config.ts /app; ' +
@@ -242,7 +256,7 @@ async function verifyAttempt(workspace: string, phase: 'implementation' | 'tests
   } catch (failure) {
     const error = failure as { code?: unknown; stderr?: string; stdout?: string; message?: string }
     if (error.code !== 1) throw failure
-    return { passed: false, output: cleanOutput([error.stderr, error.stdout, error.message].filter(Boolean).join('\n').slice(-8000)) }
+    return { passed: false, output: cleanOutput(cleanDiagnostics([error.stderr, error.stdout, error.message].filter(Boolean).join('\n'))).slice(0, 8000) }
   }
 }
 
@@ -324,4 +338,22 @@ async function fixRootLibImports(workspace: string, files: PlannedFile[], report
     changed = true
   }
   return changed
+}
+
+function cleanDiagnostics(output: string) {
+  return output.replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '')
+}
+
+async function assertionSources(workspace: string, files: PlannedFile[], output: string) {
+  const candidates = files.filter(file => !file.path.startsWith('tests/'))
+  const testPaths = (await sourcePaths(workspace)).filter(path => path.startsWith('tests/') && output.includes(path))
+  const imported = new Set<string>()
+  for (const path of testPaths) {
+    const text = await readFile(join(workspace, path), 'utf8')
+    for (const match of text.matchAll(/\bfrom\s*['"](\.[^'"]+)['"]/g)) {
+      if (match[1]) imported.add(posix.normalize(posix.join(posix.dirname(path), match[1])))
+    }
+  }
+  return candidates.filter(({ path }) => [...imported].some(specifier =>
+    [specifier, specifier + '.ts', specifier + '/index.ts', specifier.replace(/\.js$/, '.ts')].includes(path)))
 }
