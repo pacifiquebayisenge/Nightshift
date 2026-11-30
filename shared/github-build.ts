@@ -84,12 +84,17 @@ export async function buildOnGitHub(input: {
       : 'Schrijf Vitest-tests voor de bestaande implementatie. Importeer describe, it en expect uit vitest.'
     const checkName = phase === 'implementation' ? 'Nuxt-build' : 'Vitest'
     let passed = false
+    let pending = phaseFiles
+    if (phase === 'implementation' && feedback.startsWith('implementation:')
+      && phaseFiles.every(file => existsSync(join(workspace, file.path)))) {
+      pending = repairFiles(phaseFiles, feedback)
+    }
     for (let attempt = 1; attempt <= 3; attempt++) {
-      for (const file of phaseFiles) {
+      for (const file of pending) {
         report('Schrijft ' + file.path + ' · poging ' + attempt + '/3.')
         const output = await ask(
-          purpose + ' Geef alleen de volledige inhoud van het opgegeven bestand in content. Volg de geplande exports en paden. Behoud bestaand gedrag en gebruik bestaande dependencies. Gebruik feedback om fouten te herstellen.',
-          { ticket, file, plan: files, files: await sourceContext(workspace), feedback: feedback.slice(-8000) },
+          purpose + ' Geef alleen de volledige inhoud van het opgegeven bestand in content. Sluit alle Vue-elementen en SFC-blokken correct. Herstel bij een concrete fout zo lokaal mogelijk. Volg de geplande exports en paden. Behoud bestaand gedrag en gebruik bestaande dependencies. Gebruik feedback om fouten te herstellen.',
+          { ticket, file, plan: files, currentFile: await existingSource(workspace, file.path), files: await sourceContext(workspace), feedback: feedback.slice(0, 8000) },
           { type: 'object', required: ['content'], properties: { content: { type: 'string' } } }, modelOptions,
         ) as { content?: unknown } | null
         if (typeof output?.content !== 'string' || !output.content.trim() || output.content.length > 30_000) {
@@ -108,6 +113,8 @@ export async function buildOnGitHub(input: {
         break
       }
       report(checkName + ' mislukt · ' + JSON.stringify(feedback.slice(0, 600)))
+      pending = repairFiles(phaseFiles, feedback)
+      if (attempt < 3) report('Herstelbestanden: ' + pending.map(file => file.path).join(', '))
     }
     if (!passed) throw new Error(phase + ': ' + feedback)
     feedback = ''
@@ -218,4 +225,20 @@ async function planImplementation(
     report('Bestandenplan afgekeurd · poging ' + attempt + '/3 · ' + feedback)
   }
   throw new Error('Ongeldig bestandenplan na drie pogingen. ' + feedback)
+}
+
+function repairFiles(files: PlannedFile[], output: string) {
+  for (const match of output.matchAll(/(?:file:\/\/)?\/app\/([\w./-]+\.(?:vue|ts|css)):\d+/g)) {
+    const file = files.find(item => item.path === match[1])
+    if (file) return [file]
+  }
+  return files
+}
+
+async function existingSource(workspace: string, path: string) {
+  try {
+    return (await readFile(join(workspace, path), 'utf8')).slice(0, 30_000)
+  } catch (failure) {
+    if ((failure as NodeJS.ErrnoException).code !== 'ENOENT') throw failure
+  }
 }
