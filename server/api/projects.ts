@@ -55,7 +55,7 @@ export default defineEventHandler(async (event) => {
           !latest.runs.some(run => run.ticket_index === number && run.status !== 'failed'))
         if (!runnable.length) fail(409, 'Er zijn geen open tickets om uit te voeren.')
         const queue = db.prepare(`INSERT INTO ticket_runs (id, build_id, ticket_index, status) VALUES (?, ?, ?, 'queued')
-          ON CONFLICT (build_id, ticket_index) DO UPDATE SET id = excluded.id, status = 'queued', workspace = NULL, result = NULL`)
+          ON CONFLICT (build_id, ticket_index) DO UPDATE SET id = excluded.id, status = 'queued'`)
         for (const number of runnable) queue.run(randomUUID(), latest.id, number)
         log(id, runnable.length + ' ticket(s) klaargezet voor de Developer.')
       }

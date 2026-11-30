@@ -45,5 +45,7 @@ Docker haalt de Node-image op als die lokaal ontbreekt. Na geslaagde tests
 verschijnt het ticket in **Review**. De kaart toont de map en de testuitvoer.
 Bij een fout kun je het ticket opnieuw uitvoeren.
 
-Elke uitvoering gebruikt een eigen map. Deze versie levert één geïsoleerde
+Per ticket blijft de map gelijk: `.night-shift/workspaces/<planning-id>/ticket-<nummer>`.
+Herstelpogingen werken de bestanden in die map bij. De laatste testuitvoer
+staat op de kaart. Oude mappen van vóór deze wijziging blijven bewaard. Deze versie levert één geïsoleerde
 module per ticket op. App-integratie, GitHub-PR’s en preview volgen later.

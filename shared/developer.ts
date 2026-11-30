@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { chmod, mkdir, mkdtemp, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { resolve, join } from 'node:path'
 import { promisify } from 'node:util'
 import { activity } from './activity.ts'
@@ -11,7 +11,7 @@ const filenames = ['implementation.mjs', 'implementation.test.mjs'] as const
 
 export async function executeTicket() {
   const run = transaction(() => {
-    const row = db.prepare(`SELECT r.id, r.build_id, r.ticket_index, b.project_id, b.brief, b.tickets
+    const row = db.prepare(`SELECT r.id, r.build_id, r.ticket_index, r.workspace, r.result, b.project_id, b.brief, b.tickets
       FROM ticket_runs r JOIN builds b ON b.id = r.build_id
       WHERE r.status = 'queued' OR r.status = 'running' ORDER BY r.status = 'running' DESC, b.rowid, r.ticket_index LIMIT 1`).get()
     if (row) db.prepare("UPDATE ticket_runs SET status = 'running' WHERE id = ?").run(row.id)
@@ -28,10 +28,22 @@ export async function executeTicket() {
   let result = 'Onbekende fout.'
   report('Ticket opgepakt.')
   try {
-    const ticket = JSON.parse(String(run.tickets))[Number(run.ticket_index)]
+    const tickets = JSON.parse(String(run.tickets))
+    const index = Number(run.ticket_index)
     const root = resolve('.night-shift', 'workspaces')
-    await mkdir(root, { recursive: true, mode: 0o700 })
-    let repair: { implementation: string; tests: string; output: string } | undefined
+    workspace = join(root, String(run.build_id), 'ticket-' + (index + 1))
+    await mkdir(workspace, { recursive: true, mode: 0o755 })
+    const previous = await readFiles(run.workspace ? String(run.workspace) : workspace)
+    let repair = previous ? {
+      ...previous, output: String(run.result ?? 'Hervat het ticket met de bestaande bestanden.'),
+    } : undefined
+    const related = await Promise.all(db.prepare(`SELECT ticket_index, workspace FROM ticket_runs
+      WHERE build_id = ? AND status IN ('review', 'done') AND workspace IS NOT NULL
+      ORDER BY ticket_index LIMIT 10`).all(run.build_id).map(async row => {
+      const files = await readFiles(String(row.workspace))
+      return { ticket: tickets[Number(row.ticket_index)], implementation: files?.implementation.slice(0, 4000) }
+    }))
+    const context = { brief: run.brief, ticket: tickets[index], related }
     const maxAttempts = 3
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -40,11 +52,18 @@ export async function executeTicket() {
         report(message)
         log(projectId, message)
       }
-      const files = await generateFiles(run.brief, ticket, trace, repair)
-      workspace = await mkdtemp(join(root, 'ticket-'))
-      await chmod(workspace, 0o755)
+      const files = await generateFiles(context, trace, repair)
       for (const [index, name] of filenames.entries()) {
-        await writeFile(join(workspace, name), files[index]!, { flag: 'wx' })
+        await writeFile(join(workspace, name), files[index]!, { mode: 0o644 })
+      }
+
+      db.prepare('UPDATE ticket_runs SET workspace = ? WHERE id = ?').run(workspace, id)
+      if (/(?:\bfrom\s*|\bimport\s*\(?\s*)['"]\.\/implementation\.mjs['"]/.test(files[0])) {
+        result = 'implementation.mjs importeert zichzelf. Definieer en exporteer de benodigde API in implementation.mjs. Alleen het testbestand importeert die module.'
+        report(result)
+        repair = { implementation: files[0], tests: files[1], output: result }
+        db.prepare('UPDATE ticket_runs SET result = ? WHERE id = ?').run(result, id)
+        continue
       }
 
       report('Tests starten in Docker. Poging ' + attempt + ' van ' + maxAttempts + '.')
@@ -60,6 +79,7 @@ export async function executeTicket() {
         check = await runTests(workspace, container + '-import')
       }
       result = check.output
+      db.prepare('UPDATE ticket_runs SET result = ? WHERE id = ?').run(result, id)
       if (check.passed) {
         status = 'review'
         break
@@ -87,14 +107,13 @@ export async function executeTicket() {
 }
 
 async function generateFiles(
-  brief: unknown,
-  ticket: unknown,
+  context: object,
   trace: { agent: string; projectId: string },
   repair?: { implementation: string; tests: string; output: string },
 ): Promise<[string, string]> {
   const generated = await ask(
-    'Implementeer alleen dit ticket als zelfstandige JavaScript ES-module voor Node.js 24. Gebruik geen npm-packages, Deno of Bun. Zet alleen productiecode in implementation en tests met node:test en node:assert/strict in tests. Importeer ./implementation.mjs. Geef volledige bestanden zonder Markdown. Als repair aanwezig is, gebruik de vorige bestanden en testuitvoer om de oorzaak te verhelpen. Behoud de acceptatiecriteria en verwijder of versoepel geen geldige assertions om een test te laten slagen.',
-    { brief, ticket, repair },
+    'Implementeer alleen dit ticket als zelfstandige JavaScript ES-module voor Node.js 24. Gebruik geen npm-packages, Deno of Bun. Zet alleen productiecode in implementation en tests met node:test en node:assert/strict in tests. Laat uitsluitend het testbestand ./implementation.mjs importeren. Definieer de publieke API in implementation en exporteer alle namen die de tests importeren. Gebruik related als context over eerdere tickets. Geef volledige bestanden zonder Markdown. Als repair aanwezig is, gebruik de vorige bestanden en testuitvoer om de oorzaak te verhelpen. Behoud de acceptatiecriteria en verwijder of versoepel geen geldige assertions om een test te laten slagen.',
+    { ...context, repair },
     { type: 'object', required: ['implementation', 'tests'], properties: {
       implementation: { type: 'string' }, tests: { type: 'string' },
     } },
@@ -128,4 +147,13 @@ async function runTests(workspace: string, container: string) {
   }
   const passed = /^# pass [1-9]\d*$/m.test(output) && /^# fail 0$/m.test(output)
   return { passed, output: output.slice(0, 8000) || 'De testuitvoer toont geen geslaagde test.' }
+}
+
+async function readFiles(workspace: string) {
+  try {
+    const [implementation, tests] = await Promise.all(filenames.map(name => readFile(join(workspace, name), 'utf8')))
+    return { implementation, tests }
+  } catch (failure) {
+    if ((failure as NodeJS.ErrnoException).code !== 'ENOENT') throw failure
+  }
 }
