@@ -1,3 +1,4 @@
+import { hasBriefBody } from './shared/brief.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import { db, log, transaction } from './shared/db.ts'
 import { ask } from './shared/model.ts'
@@ -15,6 +16,7 @@ const ticketSchema = {
 
 async function plan(build: { id: string; project_id: string; brief: string }) {
   try {
+    if (!hasBriefBody(build.brief)) throw new Error('Deze productbrief heeft geen uitgewerkte inhoud. Heropen de brief en vul de eisen aan.')
     const tickets = await ask(
       'Je bent de Project Manager van Night Shift. Zet de goedgekeurde brief om in concrete tickets, in uitvoeringsvolgorde. Geef per ticket een titel en toetsbare acceptatiecriteria. Schrijf in de taal van de productbrief.',
       { brief: build.brief }, ticketSchema,
@@ -24,15 +26,15 @@ async function plan(build: { id: string; project_id: string; brief: string }) {
         && ticket.criteria.length > 0 && ticket.criteria.every((criterion: unknown) => typeof criterion === 'string' && criterion.trim()),
     )) throw new Error('De planner gaf ongeldige tickets terug.')
     transaction(() => {
-      db.prepare("UPDATE builds SET status = 'planned', tickets = ? WHERE id = ?")
+      const updated = db.prepare("UPDATE builds SET status = 'planned', tickets = ? WHERE id = ? AND status = 'queued'")
         .run(JSON.stringify(tickets), build.id)
-      log(build.project_id, 'Project Manager maakte ' + tickets.length + ' tickets.')
+      if (updated.changes) log(build.project_id, 'Project Manager maakte ' + tickets.length + ' tickets.')
     })
   } catch (error) {
     transaction(() => {
-      db.prepare("UPDATE builds SET status = 'failed', error = ? WHERE id = ?")
+      const updated = db.prepare("UPDATE builds SET status = 'failed', error = ? WHERE id = ? AND status = 'queued'")
         .run(error instanceof Error ? error.message : 'Onbekende planningsfout', build.id)
-      log(build.project_id, 'Planning mislukt.')
+      if (updated.changes) log(build.project_id, 'Planning mislukt.')
     })
   }
 }

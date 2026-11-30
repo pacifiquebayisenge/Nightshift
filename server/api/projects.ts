@@ -1,3 +1,4 @@
+import { hasBriefBody } from '../../shared/brief'
 import { randomUUID } from 'node:crypto'
 import { db, log, project, transaction } from '../../shared/db'
 import { ask, type ChatMessage } from '../../shared/model'
@@ -23,10 +24,22 @@ export default defineEventHandler(async (event) => {
 
   const id = requiredText(body?.id, 100)
   const current = project(id) ?? fail(404, 'Project bestaat niet.')
+  if (body.action === 'reopen') {
+    return transaction(() => {
+      const latest = project(id)
+      if (!latest?.build || latest.build.id !== body.buildId) fail(409, 'De planning is intussen gewijzigd.')
+      db.prepare('DELETE FROM builds WHERE id = ?').run(latest.build.id)
+      db.prepare('UPDATE projects SET brief = ?, revision = revision + 1 WHERE id = ?')
+        .run(latest.build.brief, id)
+      log(id, 'Productbrief heropend. De vorige planning is vervallen.')
+      return project(id)
+    })
+  }
   if (current.build) fail(409, 'Voor dit project staat al een bouwopdracht klaar.')
 
   if (body.action === 'approve') {
     const brief = requiredText(body.brief, 24000)
+    if (!hasBriefBody(brief)) fail(400, 'Vul de productbrief aan met de gewenste functies en acceptatiecriteria.')
     if (!current.brief) fail(409, 'Bespreek eerst een productbrief met de PM.')
     return transaction(() => {
       if (project(id)?.revision !== body.revision || project(id)?.build) fail(409, 'Het project is intussen gewijzigd.')
@@ -62,7 +75,7 @@ function requiredText(value: unknown, max: number) {
 }
 
 async function getProductReply(context: object, history: ChatMessage[]) {
-  const instructions = 'Je bent de Product Manager in Night Shift. Bespreek de app uit de projectgegevens en het gesprek. Antwoord in de taal van de gebruiker. Stel bij een open productkeuze meteen één concrete vraag die eindigt op een vraagteken. Zet de volledige vraag in text, zonder begroeting of voorwoord. Gebruik kind question voor een vraag. Zodra de kern duidelijk is, gebruik kind brief en zet de volledige productbrief met flows en toetsbare acceptatiecriteria in text. Werk de brief bij op basis van feedback. Bouw nog niets.'
+  const instructions = 'Je bent de Product Manager in Night Shift. Bespreek de app uit de projectgegevens en het gesprek. Antwoord in de taal van de gebruiker. Stel bij een open productkeuze meteen één concrete vraag die eindigt op een vraagteken. Zet de volledige vraag in text, zonder begroeting of voorwoord. Gebruik kind question voor een vraag. Zodra de kern duidelijk is, gebruik kind brief en zet de volledige productbrief in text. Schrijf het doel, concrete gebruikersflows en toetsbare acceptatiecriteria. Een titel alleen is onvoldoende. Werk de brief bij op basis van feedback. Bouw nog niets.'
   const schema = {
     type: 'object',
     required: ['kind', 'text'],
@@ -75,7 +88,7 @@ async function getProductReply(context: object, history: ChatMessage[]) {
   for (let attempt = 0; attempt < 2; attempt++) {
     let reply: unknown
     try {
-      const prompt = attempt === 0 ? instructions : instructions + ' Je vorige antwoord was onbruikbaar. Schrijf de concrete vraag zelf volledig uit als je verduidelijking nodig hebt.'
+      const prompt = attempt === 0 ? instructions : instructions + ' Je vorige antwoord was onbruikbaar. Schrijf de concrete vraag of de volledige productbrief uit. Voeg bij een brief de inhoud en acceptatiecriteria toe.'
       reply = await ask(prompt, context, schema, { history, think: false })
     } catch {
       fail(502, 'Ollama gaf geen bruikbaar antwoord. Controleer de server en het model en probeer opnieuw.')
@@ -83,7 +96,7 @@ async function getProductReply(context: object, history: ChatMessage[]) {
 
     const result = reply as { kind?: string; text?: string } | null
     if (typeof result?.text !== 'string' || !result.text.trim() || result.text.length > 24000) continue
-    if (result.kind === 'brief' || (result.kind === 'question' && result.text.trim().endsWith('?'))) {
+    if ((result.kind === 'brief' && hasBriefBody(result.text)) || (result.kind === 'question' && result.text.trim().endsWith('?'))) {
       return { kind: result.kind, text: result.text }
     }
   }

@@ -11,6 +11,7 @@ type Project = ProjectSummary & {
   messages: { role: string; content: string }[]
   events: { id: number; detail: string; created_at: string }[]
   build: null | {
+    id: string
     status: string
     brief: string
     error: string | null
@@ -95,13 +96,20 @@ function approve() {
   })))
 }
 
+function reopen() {
+  return run(async () => show(await $fetch<Project>('/api/projects', {
+    method: 'POST',
+    body: { action: 'reopen', id: selected.value?.id, buildId: selected.value?.build?.id },
+  })))
+}
+
 onMounted(() => {
   poll = setInterval(async () => {
     const id = selected.value?.id
     if (!id || busy.value || selected.value?.build?.status !== 'queued') return
     try {
       const updated = await $fetch<Project>('/api/projects', { query: { id } })
-      if (selected.value?.id === id && !busy.value) show(updated)
+      if (selected.value?.id === id && selected.value.build?.status === 'queued' && selected.value.build.id === updated.build?.id && !busy.value) show(updated)
     } catch {
       // A temporary connection loss can be retried on the next refresh.
     }
@@ -183,6 +191,7 @@ onUnmounted(() => clearInterval(poll))
               <h2><span class="section-icon mint"><ClipboardList :size="18" /></span> Productbrief</h2>
               <textarea v-model="brief" class="textarea field" aria-label="Productbrief" rows="10" maxlength="24000" :readonly="!!selected.build" />
               <button v-if="!selected.build" class="btn tactile mint" :disabled="busy || !brief.trim()" @click="approve">Start planning <ArrowUpRight :size="17" /></button>
+              <button v-else class="btn tactile subtle" :disabled="busy" @click="reopen">Brief heropenen</button>
             </section>
           </div>
 
