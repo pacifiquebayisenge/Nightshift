@@ -1,0 +1,53 @@
+import { mkdirSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+
+const path = resolve(process.env.NIGHT_SHIFT_DB ?? '.night-shift/project.sqlite')
+mkdirSync(dirname(path), { recursive: true })
+export const db = new DatabaseSync(path)
+db.exec(`
+  PRAGMA busy_timeout = 5000;
+  PRAGMA journal_mode = WAL;
+  CREATE TABLE IF NOT EXISTS projects (
+    id TEXT PRIMARY KEY, title TEXT NOT NULL, messages TEXT NOT NULL DEFAULT '[]',
+    brief TEXT, revision INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE TABLE IF NOT EXISTS builds (
+    id TEXT PRIMARY KEY, project_id TEXT NOT NULL UNIQUE REFERENCES projects(id),
+    brief TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'queued',
+    tickets TEXT, error TEXT
+  );
+  CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
+    detail TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  );
+`)
+
+export function project(id: string) {
+  const row = db.prepare('SELECT * FROM projects WHERE id = ?').get(id)
+  if (!row) return null
+  const build = db.prepare('SELECT * FROM builds WHERE project_id = ?').get(id)
+  return {
+    ...row,
+    messages: JSON.parse(String(row.messages)),
+    build: build ? { ...build, tickets: build.tickets ? JSON.parse(String(build.tickets)) : [] } : null,
+    events: db.prepare('SELECT * FROM events WHERE project_id = ? ORDER BY id DESC').all(id),
+  }
+}
+
+export function transaction<T>(fn: () => T): T {
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    const result = fn()
+    db.exec('COMMIT')
+    return result
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
+}
+
+export function log(id: string, detail: string) {
+  db.prepare('INSERT INTO events (project_id, detail) VALUES (?, ?)').run(id, detail)
+}

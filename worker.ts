@@ -1,0 +1,53 @@
+import { setTimeout as delay } from 'node:timers/promises'
+import { db, log, transaction } from './shared/db.ts'
+import { ask } from './shared/model.ts'
+
+const ticketSchema = {
+  type: 'array', minItems: 1, maxItems: 20,
+  items: {
+    type: 'object', required: ['title', 'criteria'],
+    properties: {
+      title: { type: 'string', minLength: 1, maxLength: 160 },
+      criteria: { type: 'array', minItems: 1, items: { type: 'string', minLength: 1 } },
+    },
+  },
+}
+
+async function plan(build: { id: string; project_id: string; brief: string }) {
+  try {
+    const tickets = await ask(
+      'Je bent de Project Manager van Night Shift. Zet de goedgekeurde brief om in concrete tickets, in uitvoeringsvolgorde. Geef per ticket een titel en toetsbare acceptatiecriteria. Schrijf in de taal van de productbrief.',
+      { brief: build.brief }, ticketSchema,
+    )
+    if (!Array.isArray(tickets) || !tickets.length || tickets.length > 20 || !tickets.every(
+      ticket => typeof ticket?.title === 'string' && ticket.title.trim() && Array.isArray(ticket.criteria)
+        && ticket.criteria.length > 0 && ticket.criteria.every((criterion: unknown) => typeof criterion === 'string' && criterion.trim()),
+    )) throw new Error('De planner gaf ongeldige tickets terug.')
+    transaction(() => {
+      db.prepare("UPDATE builds SET status = 'planned', tickets = ? WHERE id = ?")
+        .run(JSON.stringify(tickets), build.id)
+      log(build.project_id, 'Project Manager maakte ' + tickets.length + ' tickets.')
+    })
+  } catch (error) {
+    transaction(() => {
+      db.prepare("UPDATE builds SET status = 'failed', error = ? WHERE id = ?")
+        .run(error instanceof Error ? error.message : 'Onbekende planningsfout', build.id)
+      log(build.project_id, 'Planning mislukt.')
+    })
+  }
+}
+
+if (process.argv.includes('--retry-failed')) {
+  db.prepare("UPDATE builds SET status = 'queued', error = NULL WHERE status = 'failed'").run()
+}
+let stopping = false
+process.on('SIGINT', () => { stopping = true })
+process.on('SIGTERM', () => { stopping = true })
+console.log('Night Shift luistert naar goedgekeurde bouwopdrachten.')
+
+while (!stopping) {
+  // A queued brief stays queued until the result is saved. An interrupted request can be repeated.
+  const build = db.prepare("SELECT id, project_id, brief FROM builds WHERE status = 'queued' ORDER BY rowid LIMIT 1").get()
+  if (build) await plan({ id: String(build.id), project_id: String(build.project_id), brief: String(build.brief) })
+  else await delay(1000)
+}
