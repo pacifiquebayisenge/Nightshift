@@ -78,13 +78,23 @@ function requiredText(value: unknown, max: number) {
 }
 
 async function getProductReply(projectId: string, context: object, history: ChatMessage[]) {
-  const instructions = 'Je bent de Product Manager in Night Shift. Bespreek de app uit de projectgegevens en het gesprek. Antwoord in de taal van de gebruiker. Stel bij een open productkeuze meteen één concrete vraag die eindigt op een vraagteken. Zet de volledige vraag in text, zonder begroeting of voorwoord. Gebruik kind question voor een vraag. Zodra de kern duidelijk is, gebruik kind brief en zet de volledige productbrief in text. Schrijf het doel, concrete gebruikersflows en toetsbare acceptatiecriteria. Een titel alleen is onvoldoende. Werk de brief bij op basis van feedback. Bouw nog niets.'
+  const instructions = [
+    'Je bent de Product Manager voor de app in de projectgegevens. Gebruik de taal van de gebruiker.',
+    'Als een belangrijke keuze nog openstaat, kies question en zet één concrete vraag in question.',
+    'Zodra de kern duidelijk is, kies brief. Zet het doel in goal, de gebruikersflows in flows en de toetsbare acceptatiecriteria in criteria.',
+    'Gebruik korte afzonderlijke zinnen. Bij question mogen goal, flows en criteria leeg zijn. Bij brief mag question leeg zijn.',
+    'Behoud de reeds afgesproken eisen en verwerk nieuwe feedback.',
+  ].join(' ')
+  const list = { type: 'array', maxItems: 12, items: { type: 'string', maxLength: 600 } }
   const schema = {
     type: 'object',
-    required: ['kind', 'text'],
+    required: ['kind', 'question', 'goal', 'flows', 'criteria'],
     properties: {
       kind: { enum: ['question', 'brief'] },
-      text: { type: 'string', minLength: 1, maxLength: 24000 },
+      question: { type: 'string', maxLength: 500 },
+      goal: { type: 'string', maxLength: 600 },
+      flows: list,
+      criteria: list,
     },
   }
 
@@ -93,19 +103,36 @@ async function getProductReply(projectId: string, context: object, history: Chat
     if (attempt > 0) activity(trace.agent, projectId, 'Antwoord was onvolledig. Nieuwe poging.')
     let reply: unknown
     try {
-      const prompt = attempt === 0 ? instructions : instructions + ' Je vorige antwoord was onbruikbaar. Schrijf de concrete vraag of de volledige productbrief uit. Voeg bij een brief de inhoud en acceptatiecriteria toe.'
+      const prompt = attempt === 0 ? instructions : instructions + ' Vul de velden voor het gekozen type in. Gebruik minstens één flow en één acceptatiecriterium bij een brief.'
       reply = await ask(prompt, context, schema, { history, think: false, trace })
     } catch {
       fail(502, 'Ollama gaf geen bruikbaar antwoord. Controleer de server en het model en probeer opnieuw.')
     }
 
-    const result = reply as { kind?: string; text?: string } | null
-    if (typeof result?.text !== 'string' || !result.text.trim() || result.text.length > 24000) continue
-    if ((result.kind === 'brief' && hasBriefBody(result.text)) || (result.kind === 'question' && result.text.trim().endsWith('?'))) {
-      return { kind: result.kind, text: result.text }
+    const result = reply as { kind?: unknown; question?: unknown; goal?: unknown; flows?: unknown; criteria?: unknown } | null
+    const question = cleanLine(result?.question, 500)
+    if (result?.kind === 'question' && question.split(/\s+/).length >= 4) {
+      return { kind: 'question' as const, text: question.endsWith('?') ? question : question.replace(/[.!]+$/, '') + '?' }
+    }
+    const goal = cleanLine(result?.goal, 600)
+    const flows = cleanList(result?.flows)
+    const criteria = cleanList(result?.criteria)
+    if (result?.kind === 'brief' && goal && flows.length && criteria.length) {
+      const text = ['## Doel', goal, '', '## Gebruikersflows', ...flows.map(item => '- ' + item),
+        '', '## Acceptatiecriteria', ...criteria.map(item => '- ' + item)].join('\n')
+      if (hasBriefBody(text)) return { kind: 'brief' as const, text }
     }
   }
 
   activity(trace.agent, projectId, 'Geen bruikbare vraag of brief ontvangen.')
   fail(502, 'De PM formuleerde geen volledige vraag of productbrief. Probeer opnieuw.')
+}
+
+function cleanLine(value: unknown, limit: number) {
+  return typeof value === 'string' && value.length <= limit ? value.trim().replace(/\s+/g, ' ') : ''
+}
+
+function cleanList(value: unknown) {
+  if (!Array.isArray(value) || value.length > 12) return []
+  return value.map(item => cleanLine(item, 600)).filter(Boolean)
 }
