@@ -9,13 +9,16 @@ import { activity } from './activity.ts'
 import { db } from './db.ts'
 
 const exec = promisify(execFile)
-const image = 'nightshift-nuxt:4.7.0-vitest'
+const pnpmVersion = '10.34.9'
+// De tag volgt de pakketmanager, zodat een oude npm-image niet wordt hergebruikt.
+const image = 'nightshift-nuxt:4.7.0-vitest-pnpm' + pnpmVersion
 const dependencies = JSON.stringify({
-  private: true, type: 'module',
+  private: true, type: 'module', packageManager: 'pnpm@' + pnpmVersion,
   scripts: { dev: 'nuxt dev', build: 'nuxt build', test: 'vitest run --config vitest.config.ts' },
   devDependencies: { vitest: '4.1.0', typescript: '5.9.3' },
   dependencies: { nuxt: '4.7.0', vue: '3.5.46', 'vue-router': '4.6.4' },
 }, null, 2)
+const startInstructions = '`pnpm install` gevolgd door `pnpm dev`.\nTests draaien met `pnpm test`.\nInstalleer pnpm ' + pnpmVersion + ' met `corepack enable` of `npm install -g pnpm@' + pnpmVersion + '`.\n'
 const filePattern = /^(?:app|tests|lib)\/(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+$/
 const allowed = (path: string) => filePattern.test(path) && (path.startsWith('tests/') ? path.endsWith('.test.ts') : /\.(vue|ts|css)$/.test(path))
 
@@ -53,7 +56,7 @@ export async function buildOnGitHub(input: {
     await writeFile(join(workspace, 'package.json'), dependencies + '\n')
     await writeFile(join(workspace, 'nuxt.config.ts'), 'export default defineNuxtConfig({})\n')
     await writeFile(join(workspace, '.gitignore'), 'node_modules/\n.nuxt/\n.output/\n')
-    await writeFile(join(workspace, 'README.md'), '# ' + target.name + '\n\n' + brief + '\n\n## Lokaal starten\n\n`npm install` gevolgd door `npm run dev`.\nTests draaien met `npm test`.\n')
+    await writeFile(join(workspace, 'README.md'), '# ' + target.name + '\n\n' + brief + '\n\n## Lokaal starten\n\n' + startInstructions)
     await mkdir(join(workspace, 'app'), { recursive: true })
     await writeFile(join(workspace, 'app/app.vue'), '<template><main>Project in opbouw</main></template>\n')
     await git('add', '--', 'package.json', 'nuxt.config.ts', '.gitignore', 'README.md', 'app/app.vue')
@@ -68,6 +71,7 @@ export async function buildOnGitHub(input: {
   await git('checkout', '-B', branch, integration)
   const ticket = tickets[ticketIndex]!
   await writeFile(join(workspace, 'package.json'), dependencies + '\n')
+  await migrateReadmeToPnpm(workspace)
   await writeFile(join(workspace, 'vitest.config.ts'), "import { defineConfig } from 'vitest/config'\nexport default defineConfig({ test: { include: ['tests/**/*.test.ts'] } })\n")
   const report = (message: string) => activity(trace.agent, projectId, 'Ticket ' + (ticketIndex + 1) + '/' + tickets.length + ' · ' + message)
   // Het antwoord deelt het contextvenster met de prompt. Begrens het zodat een lus niet tot de timeout doorgaat.
@@ -167,7 +171,7 @@ export async function buildOnGitHub(input: {
     feedback = phase === 'implementation' && typeof priorFailure === 'string' && priorFailure.startsWith('tests:')
       ? priorFailure : ''
   }
-  await git('add', '--', 'package.json', 'vitest.config.ts', ...await sourcePaths(workspace))
+  await git('add', '--', 'package.json', 'vitest.config.ts', ...(existsSync(join(workspace, 'README.md')) ? ['README.md'] : []), ...await sourcePaths(workspace))
   const changed = (await git('diff', '--cached', '--name-only')).stdout.trim()
   if (!changed) throw new Error('Dit ticket leverde geen codewijziging op.')
   await git('-c', 'user.name=Night Shift', '-c', 'user.email=nightshift@users.noreply.github.com', 'commit', '-m', 'Ticket ' + (ticketIndex + 1) + ': ' + ticket.title)
@@ -228,7 +232,7 @@ async function verify(workspace: string, phase: 'implementation' | 'tests') {
   const available = await exec('docker', ['image', 'inspect', image], { timeout: 15_000 }).then(() => true, () => false)
   if (!available) {
     // Install only our fixed scaffold dependencies. Generated files are mounted later.
-    const dockerfile = 'FROM node:24-alpine\nWORKDIR /app\nRUN echo ' + "'" + dependencies.replace(/\n/g, '') + "'" + ' > package.json && npm install --no-audit --no-fund\n'
+    const dockerfile = 'FROM node:24-alpine\nWORKDIR /app\nRUN npm install -g pnpm@' + pnpmVersion + ' --no-audit --no-fund\nRUN echo ' + "'" + dependencies.replace(/\n/g, '') + "'" + ' > package.json && pnpm install\n'
     const directory = resolve('.night-shift', 'docker-nuxt')
     await mkdir(directory, { recursive: true })
     await writeFile(join(directory, 'Dockerfile'), dockerfile)
@@ -240,7 +244,7 @@ async function verify(workspace: string, phase: 'implementation' | 'tests') {
     '--security-opt', 'no-new-privileges', '--pids-limit', '128', '--memory', '1536m', '--cpus', '2',
     '--mount', 'type=bind,src=' + workspace + ',dst=/source,readonly', image,
     'sh', '-ec', 'cp -r /source/app /app; for dir in lib tests; do if [ -d /source/$dir ]; then cp -r /source/$dir /app; fi; done; cp /source/nuxt.config.ts /source/vitest.config.ts /app; ' +
-      (phase === 'implementation' ? 'npm run build' : 'npm test'),
+      (phase === 'implementation' ? 'pnpm run build' : 'pnpm test'),
   ], { timeout: 300_000, maxBuffer: 256_000 }).catch(async failure => {
     if (failure.killed || failure.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
       await exec('docker', ['rm', '-f', container], { timeout: 10_000 }).catch(() => {})
@@ -356,4 +360,13 @@ async function assertionSources(workspace: string, files: PlannedFile[], output:
   }
   return candidates.filter(({ path }) => [...imported].some(specifier =>
     [specifier, specifier + '.ts', specifier + '/index.ts', specifier.replace(/\.js$/, '.ts')].includes(path)))
+}
+
+// Bestaande repo's kregen eerder npm-instructies. Werk die bij zodat de README bij de pakketmanager past.
+async function migrateReadmeToPnpm(workspace: string) {
+  const path = join(workspace, 'README.md')
+  if (!existsSync(path)) return
+  const source = await readFile(path, 'utf8')
+  const migrated = source.replace('`npm install` gevolgd door `npm run dev`.\nTests draaien met `npm test`.\n', startInstructions)
+  if (migrated !== source) await writeFile(path, migrated)
 }

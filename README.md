@@ -70,8 +70,9 @@ Haal de integratiebranch op om vóór de merge te testen:
 ```sh
 git clone --branch nightshift/integration https://github.com/<owner>/<repo>.git
 cd <repo>
-npm install
-npm run dev
+corepack enable
+pnpm install
+pnpm dev
 ```
 
 ### Model voor bouwen en herstellen
