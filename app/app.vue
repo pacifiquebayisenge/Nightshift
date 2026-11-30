@@ -98,6 +98,21 @@ function approve() {
   })))
 }
 
+function deleteProject() {
+  const project = selected.value
+  if (!project || !window.confirm(
+    'Verwijder ' + project.title + ' en alle gesprekken, tickets en logboekregels uit Night Shift? GitHub en gegenereerde bestanden blijven bewaard.',
+  )) return
+
+  return run(async () => {
+    await $fetch('/api/projects', { method: 'POST', body: { action: 'delete-project', id: project.id } })
+    selected.value = null
+    brief.value = ''
+    message.value = ''
+    await refresh()
+  })
+}
+
 function reopen() {
   return run(async () => show(await $fetch<Project>('/api/projects', {
     method: 'POST',
@@ -214,6 +229,7 @@ onUnmounted(() => clearInterval(poll))
         <div v-else :key="selected.id" class="project-view">
           <header class="project-heading">
             <h1>{{ selected.title }}</h1>
+            <button class="btn btn-sm tactile peach" :disabled="busy || activeTicket" @click="deleteProject">Project verwijderen</button>
             <span class="badge project-status" role="status"><span class="status-dot"></span>{{ status }}</span>
           </header>
 

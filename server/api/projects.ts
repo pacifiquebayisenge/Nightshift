@@ -25,6 +25,22 @@ export default defineEventHandler(async (event) => {
 
   const id = requiredText(body?.id, 100)
   const current = project(id) ?? fail(404, 'Project bestaat niet.')
+  if (body.action === 'delete-project') {
+    return transaction(() => {
+      const latest = project(id) ?? fail(404, 'Project bestaat niet.')
+      if (latest.build?.runs.some(run => run.status === 'queued' || run.status === 'running')) {
+        fail(409, 'Wacht tot de ticketuitvoering is gestopt.')
+      }
+      if (latest.build) {
+        db.prepare('DELETE FROM ticket_runs WHERE build_id = ?').run(latest.build.id)
+        db.prepare('DELETE FROM github_builds WHERE build_id = ?').run(latest.build.id)
+        db.prepare('DELETE FROM builds WHERE id = ?').run(latest.build.id)
+      }
+      db.prepare('DELETE FROM events WHERE project_id = ?').run(id)
+      db.prepare('DELETE FROM projects WHERE id = ?').run(id)
+      return { deleted: true }
+    })
+  }
   if (['execute-ticket', 'execute-all', 'edit-ticket', 'accept-ticket'].includes(body.action)) {
     return transaction(() => {
       const latest = project(id)?.build
