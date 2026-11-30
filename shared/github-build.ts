@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process'
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { dirname, join, relative, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import { ask } from './model.ts'
+import { ask, contextTokens } from './model.ts'
 import { activity } from './activity.ts'
 import { db } from './db.ts'
 
@@ -70,9 +70,8 @@ export async function buildOnGitHub(input: {
   await writeFile(join(workspace, 'package.json'), dependencies + '\n')
   await writeFile(join(workspace, 'vitest.config.ts'), "import { defineConfig } from 'vitest/config'\nexport default defineConfig({ test: { include: ['tests/**/*.test.ts'] } })\n")
   const report = (message: string) => activity(trace.agent, projectId, 'Ticket ' + (ticketIndex + 1) + '/' + tickets.length + ' · ' + message)
-  const configuredContext = Number(process.env.NIGHTSHIFT_CONTEXT_TOKENS ?? 8192)
-  const contextTokens = Number.isInteger(configuredContext) && configuredContext >= 4096 ? configuredContext : 8192
-  const modelOptions = { trace, think: false, contextTokens }
+  // Het antwoord deelt het contextvenster met de prompt. Begrens het zodat een lus niet tot de timeout doorgaat.
+  const modelOptions = { trace, think: false, contextTokens, maxTokens: Math.floor(contextTokens / 2) }
   report('Ollama-context ingesteld op ' + contextTokens + ' tokens.')
   report('Bestandspaden en publieke exports plannen.')
   const paths = await sourcePaths(workspace)
@@ -81,11 +80,12 @@ export async function buildOnGitHub(input: {
   report('Bestandenplan: ' + files.map(file => file.path).join(', '))
   const priorFailure = db.prepare('SELECT result FROM ticket_runs WHERE build_id = ? AND ticket_index = ?').get(buildId, ticketIndex)?.result
   let feedback = typeof priorFailure === 'string' ? priorFailure : ''
+  const verified: string[] = []
   for (const phase of ['implementation', 'tests'] as const) {
     const phaseFiles = files.filter(file => file.path.startsWith('tests/') === (phase === 'tests'))
     const purpose = phase === 'implementation'
-      ? 'Schrijf Nuxt 4-code in TypeScript. Gebruik <script setup lang="ts"> in Vue-componenten.'
-      : 'Schrijf Vitest-tests voor de bestaande implementatie. Importeer describe, it en expect uit vitest.'
+      ? 'Schrijf Nuxt 4-code in TypeScript. Gebruik <script setup lang="ts"> in Vue-componenten. In Nuxt 4 wijst ~ naar de map app/, niet naar de reporoot. Importeer bestanden uit lib/ daarom met een relatief pad zoals ../lib/task en nooit met ~/lib. Importeer ref, computed en andere Vue-functies expliciet uit "vue".'
+      : 'Schrijf Vitest-tests voor de bestaande implementatie. Importeer describe, it en expect uit vitest. Importeer code met een relatief pad zoals ../lib/task. Gebruik geen ~ of @ in imports.'
     const checkName = phase === 'implementation' ? 'Nuxt-build' : 'Vitest'
     let passed = false
     let pending = phaseFiles
@@ -104,6 +104,7 @@ export async function buildOnGitHub(input: {
         else pending = repairFiles(phaseFiles, feedback)
       }
     }
+    let lastSignature = ''
     for (let attempt = 1; !passed && attempt <= 3; attempt++) {
       for (const file of pending) {
         report('Schrijft ' + file.path + ' · poging ' + attempt + '/3.')
@@ -134,10 +135,17 @@ export async function buildOnGitHub(input: {
       feedback = check.output
       if (check.passed) {
         passed = true
+        verified.push(checkName + ' geslaagd:\n' + check.output.slice(-2000))
         report(checkName + ' geslaagd.')
         break
       }
-      report(checkName + ' mislukt · ' + JSON.stringify(feedback.slice(0, 600)))
+      report(checkName + ' mislukt · ' + JSON.stringify(feedback.slice(0, 1000)))
+      const signature = errorSignature(feedback)
+      if (signature === lastSignature) {
+        report('Dezelfde fout als de vorige poging. Automatisch herstel stopt zodat de oorzaak zichtbaar blijft.')
+        break
+      }
+      lastSignature = signature
       pending = repairFiles(phaseFiles, feedback)
       if (attempt < 3) report('Herstelbestanden: ' + pending.map(file => file.path).join(', '))
     }
@@ -161,9 +169,9 @@ export async function buildOnGitHub(input: {
     const pr = old.stdout.trim() || (await gh('pr', 'create', '--repo', repo, '--head', integration, '--base', 'master',
       '--draft', '--title', 'Night Shift: eerste werkende versie', '--body', 'Tickets zijn geïntegreerd. Bekijk de README om de Nuxt-app lokaal te starten en te testen.')).stdout.trim()
     db.prepare('UPDATE github_builds SET pr = ? WHERE build_id = ?').run(pr, buildId)
-    feedback += '\nDraft PR: ' + pr
+    verified.push('Draft PR: ' + pr)
   }
-  return { workspace, result: feedback.slice(-8000) + '\nBranch: ' + url + '/tree/' + branch }
+  return { workspace, result: verified.join('\n\n').slice(-8000) + '\nBranch: ' + url + '/tree/' + branch }
 }
 
 async function sourcePaths(workspace: string) {
@@ -182,10 +190,19 @@ async function sourceContext(workspace: string, target: string, plan: PlannedFil
   let remaining = Math.min(11_000, Math.max(3000, Math.floor(contextTokens * 1.25)))
   const snippets: string[] = []
   for (const path of preferred) {
-    if (remaining <= 0) break
     if (!present.has(path)) continue
     const source = await readFile(join(workspace, path), 'utf8')
-    const limit = Math.min(remaining, path === target ? 6000 : 1600)
+    if (path === target) {
+      // Het model schrijft het hele bestand terug. Een fragment zou de rest ervan wissen.
+      if (source.length > 12_000) {
+        throw new Error(path + ' is te groot (' + source.length + ' tekens) om veilig te herschrijven. Splits het bestand in kleinere onderdelen.')
+      }
+      snippets.push('--- ' + path + ' (huidige volledige inhoud)\n' + source)
+      remaining -= source.length + path.length + 25
+      continue
+    }
+    if (remaining <= 0) continue
+    const limit = Math.min(remaining, 1600)
     const snippet = source.slice(0, limit)
     snippets.push('--- ' + path + (source.length > limit ? ' (fragment)' : '') + '\n' + snippet)
     remaining -= snippet.length + path.length + 25
@@ -225,8 +242,20 @@ async function verifyAttempt(workspace: string, phase: 'implementation' | 'tests
   } catch (failure) {
     const error = failure as { code?: unknown; stderr?: string; stdout?: string; message?: string }
     if (error.code !== 1) throw failure
-    return { passed: false, output: [error.stderr, error.stdout, error.message].filter(Boolean).join('\n').slice(-8000) }
+    return { passed: false, output: cleanOutput([error.stderr, error.stdout, error.message].filter(Boolean).join('\n').slice(-8000)) }
   }
+}
+
+// Laat waarschuwingen en node_modules-stacktraces weg en begin bij de eerste echte fout.
+function cleanOutput(output: string) {
+  const lines = output.split('\n').filter(line => !/^\s*WARN\b/.test(line) && !/^\s+at\s.*node_modules/.test(line))
+  const first = lines.findIndex(line => /\bERROR\b|\bError\b|\bFAIL\b|✗|×/.test(line))
+  return lines.slice(Math.max(first, 0)).join('\n').replace(/\n{3,}/g, '\n\n').trim()
+}
+
+// Zelfde foutkern = zelfde fout, ook als tijden of lege regels verschillen.
+function errorSignature(output: string) {
+  return output.replace(/\b\d+(?:\.\d+)?\s?m?s\b/g, '').replace(/\s+/g, ' ').trim().slice(0, 600)
 }
 
 type PlannedFile = { path: string; purpose: string; exports: string[] }
@@ -280,7 +309,7 @@ async function fixRootLibImports(workspace: string, files: PlannedFile[], report
     if (!path.startsWith('app/') || !/\.(ts|vue)$/.test(path) || !present.has(path)) continue
     const destination = join(workspace, path)
     const source = await readFile(destination, 'utf8')
-    const fixed = source.replace(/(\bfrom\s*|^\s*import\s*)(['"])(~\/lib\/[\w./-]+)\2/gm,
+    const fixed = source.replace(/(\bfrom\s*|^\s*import\s*)(['"])([~@]\/lib\/[\w./-]+)\2/gm,
       (original, prefix: string, quote: string, specifier: string) => {
         const rootPath = specifier.slice(2)
         if (!/^lib\/(?:[\w-]+\/)*[\w.-]+$/.test(rootPath)) return original

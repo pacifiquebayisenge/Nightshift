@@ -32,6 +32,7 @@ door de worker te starten met `pnpm worker --retry-failed`.
 | `OLLAMA_URL` | `http://127.0.0.1:11434` |
 | `OLLAMA_MODEL` | `qwen3.5:9b` |
 | `NIGHT_SHIFT_DB` | `.night-shift/project.sqlite` |
+| `NIGHTSHIFT_CONTEXT_TOKENS` | `16384` |
 
 Deze versie is bedoeld voor lokaal gebruik op loopback.
 
