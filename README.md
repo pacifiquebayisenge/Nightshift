@@ -71,9 +71,7 @@ npm install
 npm run dev
 ```
 
-### Modellen voor bouwen en herstellen
+### Model voor bouwen en herstellen
 
-De Developer start een nieuw ticket met `qwen3.5:9b` en gebruikt `gemma4:26b`
-voor herstel na een code- of testfout. Beide modellen moeten lokaal beschikbaar
-zijn. Stel `OLLAMA_REPAIR_MODEL` in om een ander herstelmodel te kiezen.
-Night Shift vraagt Ollama om het developer-model na elk antwoord vrij te geven.
+De Developer gebruikt hetzelfde lokale Ollama-model voor bouwen en herstel.
+De standaard is `qwen3.5:9b`. Stel `OLLAMA_MODEL` in om dit te wijzigen.

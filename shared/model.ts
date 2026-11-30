@@ -2,10 +2,6 @@ import { activity } from './activity.ts'
 
 export type ChatMessage = { role: 'user' | 'assistant'; content: string }
 
-export function developerModel(repairing: boolean) {
-  return repairing ? process.env.OLLAMA_REPAIR_MODEL ?? 'gemma4:26b' : process.env.OLLAMA_MODEL ?? 'qwen3.5:9b'
-}
-
 export async function ask(role: string, context: unknown, format: object, options: { history?: ChatMessage[]; think?: boolean; model?: string; keepAlive?: number; trace?: { agent: string; projectId: string } } = {}): Promise<unknown> {
   const url = process.env.OLLAMA_URL ?? 'http://127.0.0.1:11434'
   const model = options.model ?? process.env.OLLAMA_MODEL ?? 'qwen3.5:9b'
