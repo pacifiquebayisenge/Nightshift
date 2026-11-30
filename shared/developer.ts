@@ -11,9 +11,9 @@ const filenames = ['implementation.mjs', 'implementation.test.mjs'] as const
 
 export async function executeTicket() {
   const run = transaction(() => {
-    const row = db.prepare(`SELECT r.id, r.ticket_index, b.project_id, b.brief, b.tickets
+    const row = db.prepare(`SELECT r.id, r.build_id, r.ticket_index, b.project_id, b.brief, b.tickets
       FROM ticket_runs r JOIN builds b ON b.id = r.build_id
-      WHERE r.status = 'queued' OR r.status = 'running' ORDER BY r.rowid LIMIT 1`).get()
+      WHERE r.status = 'queued' OR r.status = 'running' ORDER BY r.status = 'running' DESC, b.rowid, r.ticket_index LIMIT 1`).get()
     if (row) db.prepare("UPDATE ticket_runs SET status = 'running' WHERE id = ?").run(row.id)
     return row
   })
@@ -76,8 +76,12 @@ export async function executeTicket() {
   transaction(() => {
     db.prepare('UPDATE ticket_runs SET status = ?, workspace = ?, result = ? WHERE id = ?')
       .run(status, workspace, result, id)
+    if (status === 'failed') {
+      const paused = db.prepare("DELETE FROM ticket_runs WHERE build_id = ? AND status = 'queued'").run(run.build_id)
+      if (paused.changes) log(projectId, 'Wachtrij gepauzeerd na een fout. Openstaande tickets kunnen opnieuw worden gestart.')
+    }
     log(projectId, status === 'review' ? 'Developer leverde een module en geslaagde tests op voor review.' : 'Ticketuitvoering mislukt. Bekijk het ticket voor details.')
   })
-  report(status === 'review' ? 'Tests geslaagd. Ticket staat in Review.' : 'Ticketuitvoering mislukt.')
+  report(status === 'review' ? 'Tests geslaagd. Ticket staat in Review.' : 'Ticketuitvoering mislukt. ' + JSON.stringify(result.slice(0, 1000)))
   return true
 }

@@ -119,3 +119,11 @@ h2 { display: flex; align-items: center; gap: .65rem; font-weight: 750; }
   font-weight: 700;
 }
 .ticket-spinner { flex: none; }
+
+.board-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .65rem; }
+.chat-content { display: grid; gap: .75rem; }
+.chat-scroll { height: clamp(13rem, 43dvh, 25rem); overflow-y: auto; overscroll-behavior: contain; padding: .2rem .45rem .2rem .2rem; }
+.ticket-editor { gap: .6rem; }
+.ticket-motion-enter-active, .ticket-motion-leave-active, .ticket-motion-move { transition: transform .28s ease, opacity .28s ease; }
+.ticket-motion-enter-from { opacity: 0; transform: translateX(-.7rem) scale(.97); }
+.ticket-motion-leave-to { opacity: 0; transform: translateX(.7rem) scale(.97); }

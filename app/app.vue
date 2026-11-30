@@ -104,6 +104,19 @@ function reopen() {
   })))
 }
 
+const chatOpen = ref(true)
+const chatScroll = ref<HTMLElement | null>(null)
+const ticketEdit = ref<{ index: number; title: string; criteria: string } | null>(null)
+
+watch(() => [selected.value?.id, selected.value?.build?.status] as const, ([id, status], [oldId, oldStatus]) => {
+  if (id !== oldId || status !== oldStatus) chatOpen.value = status !== 'planned'
+  if (id !== oldId || status !== 'planned') ticketEdit.value = null
+})
+watch(() => [chatOpen.value, selected.value?.messages.length], async () => {
+  await nextTick()
+  if (chatScroll.value) chatScroll.value.scrollTop = chatScroll.value.scrollHeight
+})
+
 const activeTicket = computed(() => selected.value?.build?.runs.some(run =>
   run.status === 'queued' || run.status === 'running',
 ))
@@ -112,16 +125,27 @@ function ticketsIn(column: string) {
   const build = selected.value?.build
   return build?.tickets.map((ticket, index) => {
     const run = build.runs.find(entry => entry.ticket_index === index)
-    const stage = run?.status === 'review' ? 'review' : run?.status === 'running' ? 'doing' : 'todo'
+    const stage = run?.status === 'done' ? 'done' : run?.status === 'review' ? 'review' : run?.status === 'running' ? 'doing' : 'todo'
     return { ...ticket, index, run, stage }
   }).filter(ticket => ticket.stage === column) ?? []
 }
 
-function execute(index: number) {
-  return run(async () => show(await $fetch<Project>('/api/projects', {
-    method: 'POST',
-    body: { action: 'execute-ticket', id: selected.value?.id, buildId: selected.value?.build?.id, ticketIndex: index },
-  })))
+const openTicketCount = computed(() => ticketsIn('todo').length)
+
+function ticketAction(action: string, ticketIndex?: number, fields?: { title: string; criteria: string }) {
+  return run(async () => {
+    const updated = await $fetch<Project>('/api/projects', {
+      method: 'POST',
+      body: { action, id: selected.value?.id, buildId: selected.value?.build?.id, ticketIndex, ...fields },
+    })
+    show(updated)
+    ticketEdit.value = null
+  })
+}
+
+function saveTicket() {
+  const draft = ticketEdit.value
+  if (draft) return ticketAction('edit-ticket', draft.index, { title: draft.title, criteria: draft.criteria })
 }
 
 onMounted(() => {
@@ -191,14 +215,21 @@ onUnmounted(() => clearInterval(poll))
 
           <div class="conversation-grid">
             <section class="card surface">
-              <h2><span class="section-icon lavender"><MessageCircle :size="18" /></span> Product Manager</h2>
+              <div class="board-toolbar">
+                <h2><span class="section-icon lavender"><MessageCircle :size="18" /></span> Product Manager</h2>
+                <button v-if="selected.build?.status === 'planned'" class="btn btn-sm tactile subtle" :aria-expanded="chatOpen"
+                  aria-controls="project-chat" @click="chatOpen = !chatOpen">{{ chatOpen ? 'Chat inklappen' : 'Chat openen' }}</button>
+              </div>
+              <div v-if="chatOpen" id="project-chat" class="chat-content">
               <p v-if="!selected.messages.length" class="muted">Beschrijf de app die je wilt bouwen.</p>
+              <div v-if="selected.messages.length" ref="chatScroll" class="chat-scroll" tabindex="0" aria-label="Gespreksgeschiedenis">
               <TransitionGroup name="message" tag="div" class="messages" aria-live="polite">
                 <div v-for="(entry, index) in selected.messages" :key="index" class="bubble" :class="{ own: entry.role === 'user' }">
                   <strong>{{ entry.role === 'user' ? 'Jij' : 'Product Manager' }}</strong>
                   <p>{{ entry.content }}</p>
                 </div>
               </TransitionGroup>
+              </div>
               <form v-if="!selected.build" class="composer" @submit.prevent="send">
                 <label for="message">Jouw bericht</label>
                 <textarea id="message" v-model="message" class="textarea field" rows="3" maxlength="8000" required />
@@ -207,6 +238,7 @@ onUnmounted(() => clearInterval(poll))
                   <span v-if="busy && activity === 'chat'" class="thinking" role="status"><i></i><i></i><i></i> PM denkt na</span>
                 </div>
               </form>
+              </div>
             </section>
 
             <section v-if="selected.brief || selected.build" class="card surface brief-card">
@@ -218,19 +250,38 @@ onUnmounted(() => clearInterval(poll))
           </div>
 
           <section v-if="selected.build" class="board-section">
-            <h2><span class="section-icon peach"><LayoutGrid :size="18" /></span> Ticketbord</h2>
+            <div class="board-toolbar">
+              <h2><span class="section-icon peach"><LayoutGrid :size="18" /></span> Ticketbord</h2>
+              <button v-if="selected.build.status === 'planned' && (openTicketCount || activeTicket)" class="btn tactile mint"
+                :disabled="busy || activeTicket || !!ticketEdit" @click="ticketAction('execute-all')">
+                <span v-if="activeTicket" class="loading loading-spinner loading-xs" aria-hidden="true"></span>
+                {{ activeTicket ? 'Uitvoering bezig' : 'Start uitvoering' }}
+              </button>
+            </div>
+            <form v-if="ticketEdit" class="card surface ticket-editor" @submit.prevent="saveTicket">
+              <h3>Ticket aanpassen</h3>
+              <label for="ticket-title">Titel</label>
+              <input id="ticket-title" v-model="ticketEdit.title" class="input field" maxlength="160" required>
+              <label for="ticket-criteria">Acceptatiecriteria, één per regel</label>
+              <textarea id="ticket-criteria" v-model="ticketEdit.criteria" class="textarea field" maxlength="12000" rows="5" required />
+              <div class="action-row">
+                <button class="btn tactile mint" :disabled="busy || activeTicket || !ticketEdit.title.trim() || !ticketEdit.criteria.trim()">{{ busy ? 'Opslaan…' : 'Opslaan' }}</button>
+                <button type="button" class="btn tactile subtle" :disabled="busy" @click="ticketEdit = null">Annuleren</button>
+              </div>
+            </form>
             <p v-if="selected.build.status === 'queued'" class="muted" role="status">De planning staat klaar voor de worker.</p>
             <p v-if="selected.build.error" class="alert error-box" role="alert">{{ selected.build.error }}</p>
             <div class="board">
               <section v-for="column in columns" :key="column.id" class="board-column" :class="column.id">
                 <h3><component :is="column.icon" :size="14" />{{ column.label }}<span class="badge count">{{ ticketsIn(column.id).length }}</span></h3>
-                <TransitionGroup name="message" tag="div" class="ticket-list">
+                <TransitionGroup name="ticket-motion" tag="div" class="ticket-list">
                   <div v-for="ticket in ticketsIn(column.id)" :key="ticket.index" class="ticket" :class="{ 'ticket-running': ticket.run?.status === 'running' }">
                   <div v-if="ticket.run?.status === 'running'" class="ticket-activity" role="status">
                     <span class="loading loading-spinner loading-xs ticket-spinner" aria-hidden="true"></span>
                     Developer werkt aan dit ticket
                   </div>
                   <p v-else-if="ticket.run?.status === 'queued'" class="ticket-activity" role="status">Wacht op Developer</p>
+                  <p v-else-if="ticket.run?.status === 'failed'" class="ticket-activity" role="status">Uitvoering mislukt</p>
                   <details>
                     <summary>{{ ticket.title }}</summary>
                     <p>Acceptatiecriteria</p>
@@ -238,9 +289,13 @@ onUnmounted(() => clearInterval(poll))
                     <p v-if="ticket.run?.workspace" class="break-all">{{ ticket.run.workspace }}</p>
                     <pre v-if="ticket.run?.result" class="max-h-48 overflow-auto whitespace-pre-wrap text-xs">{{ ticket.run.result }}</pre>
                     <button v-if="!ticket.run || ticket.run.status === 'failed'" class="btn btn-sm tactile mint"
-                      :disabled="busy || activeTicket" @click="execute(ticket.index)">
+                      :disabled="busy || activeTicket || !!ticketEdit" @click="ticketAction('execute-ticket', ticket.index)">
                       {{ ticket.run ? 'Opnieuw uitvoeren' : 'Voer ticket uit' }}
                     </button>
+                    <button v-if="!activeTicket" class="btn btn-sm tactile subtle" :disabled="busy || !!ticketEdit"
+                      @click="ticketEdit = { index: ticket.index, title: ticket.title, criteria: ticket.criteria.join('\n') }">Aanpassen</button>
+                    <button v-if="ticket.run?.status === 'review'" class="btn btn-sm tactile mint" :disabled="busy || activeTicket || !!ticketEdit"
+                      @click="ticketAction('accept-ticket', ticket.index)">Goedkeuren</button>
                   </details>
                   </div>
                 </TransitionGroup>

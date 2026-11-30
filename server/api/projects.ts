@@ -25,19 +25,40 @@ export default defineEventHandler(async (event) => {
 
   const id = requiredText(body?.id, 100)
   const current = project(id) ?? fail(404, 'Project bestaat niet.')
-  if (body.action === 'execute-ticket') {
+  if (['execute-ticket', 'execute-all', 'edit-ticket', 'accept-ticket'].includes(body.action)) {
     return transaction(() => {
       const latest = project(id)?.build
-      const index = body.ticketIndex
       if (!latest || latest.id !== body.buildId || latest.status !== 'planned') fail(409, 'De planning is intussen gewijzigd.')
-      if (!Number.isInteger(index) || !latest.tickets[index]) fail(400, 'Ongeldig ticket.')
-      if (latest.runs.some(run => run.status === 'queued' || run.status === 'running')) fail(409, 'Er loopt al een ticketuitvoering.')
+      if (latest.runs.some(run => run.status === 'queued' || run.status === 'running')) fail(409, 'Wacht tot de uitvoering is gestopt.')
+      const index = body.ticketIndex
+      const all = body.action === 'execute-all'
+      if (!all && (!Number.isInteger(index) || !latest.tickets[index])) fail(400, 'Ongeldig ticket.')
       const existing = latest.runs.find(run => run.ticket_index === index)
-      if (existing && existing.status !== 'failed') fail(409, 'Dit ticket ligt al ter review.')
-      db.prepare(`INSERT INTO ticket_runs (id, build_id, ticket_index, status) VALUES (?, ?, ?, 'queued')
-        ON CONFLICT (build_id, ticket_index) DO UPDATE SET status = 'queued', workspace = NULL, result = NULL`)
-        .run(randomUUID(), latest.id, index)
-      log(id, 'Ticket klaargezet voor de Developer.')
+
+      if (body.action === 'edit-ticket') {
+        const title = requiredText(body.title, 160)
+        const criteria = requiredText(body.criteria, 12_000).split('\n').map(line => line.trim()).filter(Boolean)
+        const previous = latest.tickets[index]
+        if (title !== previous.title || JSON.stringify(criteria) !== JSON.stringify(previous.criteria)) {
+          latest.tickets[index] = { title, criteria }
+          db.prepare('UPDATE builds SET tickets = ? WHERE id = ?').run(JSON.stringify(latest.tickets), latest.id)
+          db.prepare('DELETE FROM ticket_runs WHERE build_id = ? AND ticket_index = ?').run(latest.id, index)
+          log(id, 'Ticket aangepast: ' + title)
+        }
+      } else if (body.action === 'accept-ticket') {
+        if (existing?.status !== 'review') fail(409, 'Dit ticket ligt nog niet ter review.')
+        db.prepare("UPDATE ticket_runs SET status = 'done' WHERE id = ?").run(existing.id)
+        log(id, 'Ticket goedgekeurd: ' + latest.tickets[index].title)
+      } else {
+        const pending = all ? latest.tickets.map((_: unknown, number: number) => number) : [index]
+        const runnable = pending.filter((number: number) =>
+          !latest.runs.some(run => run.ticket_index === number && run.status !== 'failed'))
+        if (!runnable.length) fail(409, 'Er zijn geen open tickets om uit te voeren.')
+        const queue = db.prepare(`INSERT INTO ticket_runs (id, build_id, ticket_index, status) VALUES (?, ?, ?, 'queued')
+          ON CONFLICT (build_id, ticket_index) DO UPDATE SET id = excluded.id, status = 'queued', workspace = NULL, result = NULL`)
+        for (const number of runnable) queue.run(randomUUID(), latest.id, number)
+        log(id, runnable.length + ' ticket(s) klaargezet voor de Developer.')
+      }
       return project(id)
     })
   }
