@@ -39,7 +39,10 @@ export async function buildOnGitHub(input: {
   const url = 'https://github.com/' + repo
   activity(trace.agent, projectId, 'GitHub-project: ' + url)
   const exists = existsSync(join(workspace, '.git'))
-  if (!exists) await git('init', '-b', 'master')
+  if (!exists) {
+    await git('init')
+    await git('symbolic-ref', 'HEAD', 'refs/heads/master')
+  }
   const origin = await git('remote', 'get-url', 'origin').then(r => r.stdout.trim(), () => '')
   if (!origin) await git('remote', 'add', 'origin', url + '.git')
   else if (origin !== url + '.git') throw new Error('De GitHub-origin wijkt af van de gekozen repo.')
@@ -58,9 +61,9 @@ export async function buildOnGitHub(input: {
   const integration = 'nightshift/integration'
   if (!await git('show-ref', '--verify', 'refs/heads/' + integration).then(() => true, () => false)) await git('branch', integration, 'master')
   const branch = 'nightshift/ticket-' + (ticketIndex + 1)
-  await git('switch', integration)
+  await git('checkout', integration)
   // Reuse the same checkout and branch after a retry.
-  await git('switch', '-C', branch, integration)
+  await git('checkout', '-B', branch, integration)
   const ticket = tickets[ticketIndex]!
   const context = await sourceContext(workspace)
   const priorFailure = db.prepare('SELECT result FROM ticket_runs WHERE build_id = ? AND ticket_index = ?').get(buildId, ticketIndex)?.result
@@ -104,7 +107,7 @@ export async function buildOnGitHub(input: {
   if (!changed) throw new Error('Dit ticket leverde geen codewijziging op.')
   await git('-c', 'user.name=Night Shift', '-c', 'user.email=nightshift@users.noreply.github.com', 'commit', '-m', 'Ticket ' + (ticketIndex + 1) + ': ' + ticket.title)
   await push(branch)
-  await git('switch', integration)
+  await git('checkout', integration)
   await git('merge', '--ff-only', branch)
   await push(integration)
   const completed = Number(db.prepare("SELECT count(*) AS total FROM ticket_runs WHERE build_id = ? AND status IN ('review', 'done')").get(buildId)?.total)
