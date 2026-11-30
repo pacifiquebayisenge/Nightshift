@@ -68,42 +68,61 @@ export async function buildOnGitHub(input: {
   const ticket = tickets[ticketIndex]!
   await writeFile(join(workspace, 'package.json'), dependencies + '\n')
   await writeFile(join(workspace, 'vitest.config.ts'), "import { defineConfig } from 'vitest/config'\nexport default defineConfig({ test: { include: ['tests/**/*.test.ts'] } })\n")
+  const report = (message: string) => activity(trace.agent, projectId, 'Ticket ' + (ticketIndex + 1) + '/' + tickets.length + ' · ' + message)
+  const modelOptions = { trace, think: false, keepAlive: 0 }
+  report('Bestandspaden en publieke exports plannen.')
+  const plan = await ask(
+    'Plan uitsluitend de bestanden voor dit ticket. Geef voor elk bestand het pad, het doel en de publieke exports. Geef geen code. Gebruik bestaande paden waar mogelijk. Kies app/ of lib/ voor Nuxt 4 en TypeScript en tests/ voor Vitest .test.ts. Gebruik een lege exports-lijst wanneer het bestand geen publieke exports heeft. Zet implementatiebestanden in afhankelijkheidsvolgorde.',
+    { ticket, paths: await sourcePaths(workspace) },
+    { type: 'object', required: ['files'], properties: { files: {
+      type: 'array', minItems: 2, maxItems: 8, items: { type: 'object', required: ['path', 'purpose', 'exports'], properties: {
+        path: { type: 'string' }, purpose: { type: 'string' }, exports: { type: 'array', items: { type: 'string' } },
+      } },
+    } } }, modelOptions,
+  ) as { files?: { path: string; purpose: string; exports: string[] }[] } | null
+  const files = plan?.files
+  if (!Array.isArray(files) || files.length < 2 || files.length > 8 || !files.every(file =>
+    typeof file?.path === 'string' && allowed(file.path) && typeof file.purpose === 'string'
+    && Array.isArray(file.exports) && file.exports.every(name => typeof name === 'string'))
+    || new Set(files.map(file => file.path)).size !== files.length
+    || !files.some(file => file.path.startsWith('tests/'))
+    || !files.some(file => !file.path.startsWith('tests/'))) {
+    throw new Error('Qwen gaf geen geldig bestandenplan met implementatie en Vitest-tests.')
+  }
+  report('Bestandenplan: ' + files.map(file => file.path).join(', '))
   const priorFailure = db.prepare('SELECT result FROM ticket_runs WHERE build_id = ? AND ticket_index = ?').get(buildId, ticketIndex)?.result
   let feedback = typeof priorFailure === 'string' ? priorFailure : ''
   for (const phase of ['implementation', 'tests'] as const) {
+    const phaseFiles = files.filter(file => file.path.startsWith('tests/') === (phase === 'tests'))
     const purpose = phase === 'implementation'
-      ? 'Implementeer alleen dit ticket in Nuxt 4 en TypeScript. Gebruik app/ of lib/. Gebruik <script setup lang="ts"> in Vue-componenten. Schrijf nu geen tests.'
-      : 'Schrijf alleen Vitest-tests in tests/*.test.ts. Importeer describe, it en expect uit vitest en gebruik de bestaande bestanden en exports. Wijzig de productiecode niet.'
-    activity(trace.agent, projectId, phase === 'implementation' ? 'TypeScript-implementatie.' : 'Vitest-tests op de bestaande implementatie.')
+      ? 'Schrijf Nuxt 4-code in TypeScript. Gebruik <script setup lang="ts"> in Vue-componenten.'
+      : 'Schrijf Vitest-tests voor de bestaande implementatie. Importeer describe, it en expect uit vitest.'
+    const checkName = phase === 'implementation' ? 'Nuxt-build' : 'Vitest'
     let passed = false
     for (let attempt = 1; attempt <= 3; attempt++) {
-      const output = await ask(
-        purpose + ' Behoud bestaand gedrag. Geef 1 tot 3 gewijzigde volledige bestanden als {files:[{path,content}]}. Installeer geen dependencies. Gebruik feedback om alleen de relevante bestanden te herstellen.',
-        { brief, ticket, files: await sourceContext(workspace), feedback: feedback.slice(-8000) },
-        { type: 'object', required: ['files'], properties: { files: {
-          type: 'array', minItems: 1, maxItems: 3, items: { type: 'object', required: ['path', 'content'], properties: {
-            path: { type: 'string' }, content: { type: 'string' },
-          } },
-        } } }, { trace, think: false, keepAlive: 0 },
-      ) as { files?: { path: string; content: string }[] }
-      const files = output?.files
-      if (!Array.isArray(files) || !files.length || files.length > 3 || !files.every(file =>
-        typeof file?.path === 'string' && allowed(file.path) && file.path.startsWith('tests/') === (phase === 'tests')
-        && typeof file.content === 'string' && file.content.trim() && file.content.length <= 30_000)) {
-        feedback = 'Geef volledige bestanden in de map en extensie voor deze stap.'
-        continue
-      }
-      for (const file of files) {
+      for (const file of phaseFiles) {
+        report('Schrijft ' + file.path + ' · poging ' + attempt + '/3.')
+        const output = await ask(
+          purpose + ' Geef alleen de volledige inhoud van het opgegeven bestand in content. Volg de geplande exports en paden. Behoud bestaand gedrag en gebruik bestaande dependencies. Gebruik feedback om fouten te herstellen.',
+          { ticket, file, plan: files, files: await sourceContext(workspace), feedback: feedback.slice(-8000) },
+          { type: 'object', required: ['content'], properties: { content: { type: 'string' } } }, modelOptions,
+        ) as { content?: unknown } | null
+        if (typeof output?.content !== 'string' || !output.content.trim() || output.content.length > 30_000) {
+          throw new Error('Qwen gaf geen bruikbare inhoud voor ' + file.path + '.')
+        }
         const destination = join(workspace, file.path)
         await mkdir(resolve(destination, '..'), { recursive: true })
-        await writeFile(destination, file.content)
+        await writeFile(destination, output.content)
       }
+      report(checkName + ' gestart in Docker.')
       const check = await verifyAttempt(workspace, phase)
       feedback = check.output
       if (check.passed) {
         passed = true
+        report(checkName + ' geslaagd.')
         break
       }
+      report(checkName + ' mislukt · ' + JSON.stringify(feedback.slice(0, 600)))
     }
     if (!passed) throw new Error(phase + ': ' + feedback)
     feedback = ''
@@ -112,8 +131,10 @@ export async function buildOnGitHub(input: {
   const changed = (await git('diff', '--cached', '--name-only')).stdout.trim()
   if (!changed) throw new Error('Dit ticket leverde geen codewijziging op.')
   await git('-c', 'user.name=Night Shift', '-c', 'user.email=nightshift@users.noreply.github.com', 'commit', '-m', 'Ticket ' + (ticketIndex + 1) + ': ' + ticket.title)
+  report('Ticketbranch pushen: ' + branch)
   await push(branch)
   await git('checkout', integration)
+  report('Ticket integreren in ' + integration + '.')
   await git('merge', '--ff-only', branch)
   await push(integration)
   const completed = Number(db.prepare("SELECT count(*) AS total FROM ticket_runs WHERE build_id = ? AND status IN ('review', 'done')").get(buildId)?.total)
