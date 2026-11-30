@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync } from "node:fs"
 import { execFile } from 'node:child_process'
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { ask } from './model.ts'
 import { activity } from './activity.ts'
@@ -95,8 +95,16 @@ export async function buildOnGitHub(input: {
     if (feedback.startsWith(phase + ':')
       && phaseFiles.every(file => existsSync(join(workspace, file.path)))) {
       pending = repairFiles(phaseFiles, feedback)
+      if (phase === 'implementation' && await fixRootLibImports(workspace, pending, report)) {
+        report('Nuxt-build opnieuw gestart na importcorrectie.')
+        const check = await verifyAttempt(workspace, phase)
+        feedback = check.output
+        passed = check.passed
+        if (passed) report('Nuxt-build geslaagd.')
+        else pending = repairFiles(phaseFiles, feedback)
+      }
     }
-    for (let attempt = 1; attempt <= 3; attempt++) {
+    for (let attempt = 1; !passed && attempt <= 3; attempt++) {
       for (const file of pending) {
         report('Schrijft ' + file.path + ' · poging ' + attempt + '/3.')
         const context = await sourceContext(workspace, file.path, files, contextTokens)
@@ -120,6 +128,7 @@ export async function buildOnGitHub(input: {
         await mkdir(resolve(destination, '..'), { recursive: true })
         await writeFile(destination, output)
       }
+      if (phase === 'implementation') await fixRootLibImports(workspace, pending, report)
       report(checkName + ' gestart in Docker.')
       const check = await verifyAttempt(workspace, phase)
       feedback = check.output
@@ -258,8 +267,32 @@ async function planImplementation(
 }
 
 function repairFiles(files: PlannedFile[], output: string) {
-  const locations = /(?:^|[\s('"`])(?:file:\/\/)?(?:\/app\/)?((?:app|lib|tests)\/[\w./-]+\.(?:vue|ts|css))(?::\d+|\s*\(\d+[:,])/gm
+  const locations = /(?:^|[\s('"`])(?:file:\/\/)?(?:\/app\/)?((?:app|lib|tests)\/[\w./-]+\.(?:vue|ts|css))(?:\?[^\s\]]+?)?(?::\d+|\s*\(\d+[:,])/gm
   const mentioned = new Set(Array.from(output.matchAll(locations), match => match[1]))
   const relevant = files.filter(file => mentioned.has(file.path))
   return relevant.length ? relevant : files
+}
+
+async function fixRootLibImports(workspace: string, files: PlannedFile[], report: (message: string) => void) {
+  const present = new Set(await sourcePaths(workspace))
+  let changed = false
+  for (const { path } of files) {
+    if (!path.startsWith('app/') || !/\.(ts|vue)$/.test(path) || !present.has(path)) continue
+    const destination = join(workspace, path)
+    const source = await readFile(destination, 'utf8')
+    const fixed = source.replace(/(\bfrom\s*|^\s*import\s*)(['"])(~\/lib\/[\w./-]+)\2/gm,
+      (original, prefix: string, quote: string, specifier: string) => {
+        const rootPath = specifier.slice(2)
+        if (!/^lib\/(?:[\w-]+\/)*[\w.-]+$/.test(rootPath)) return original
+        const candidates = [rootPath, rootPath + '.ts', rootPath + '/index.ts']
+        if (candidates.some(file => present.has('app/' + file)) || !candidates.some(file => present.has(file))) return original
+        const local = relative(dirname(path), rootPath)
+        return prefix + quote + (local.startsWith('.') ? local : './' + local) + quote
+      })
+    if (fixed === source) continue
+    await writeFile(destination, fixed)
+    report('Import naar lib/ aan de reporoot gecorrigeerd in ' + path + '.')
+    changed = true
+  }
+  return changed
 }
