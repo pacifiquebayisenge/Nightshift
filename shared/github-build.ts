@@ -93,8 +93,8 @@ export async function buildOnGitHub(input: {
   const verified: string[] = []
   for (const phase of ['implementation', 'tests'] as const) {
     const phaseFiles = files.filter(file => file.path.startsWith('tests/') === (phase === 'tests'))
-    const implementationPrompt = 'Schrijf Nuxt 4-code in TypeScript. Gebruik <script setup lang="ts"> in Vue-componenten. In Nuxt 4 wijst ~ naar de map app/, niet naar de reporoot. Importeer bestanden uit lib/ daarom met een relatief pad zoals ../lib/task en nooit met ~/lib. Importeer ref, computed en andere Vue-functies expliciet uit "vue". Importeer alleen bestanden die bestaan of in de geplande paden staan en verzin geen modules zoals ~/types. Gebruik alleen deze pakketten: ' + availablePackages.join(', ') + '. Begin direct met de code en herhaal het bestandspad niet.'
-    const testPrompt = 'Schrijf Vitest-tests voor de bestaande implementatie. De omgeving is happy-dom. describe, it, expect, vi en beforeEach zijn globaal beschikbaar. Test een Vue-component met mount uit @vue/test-utils. Zet vi.mock bovenaan het bestand. Importeer code met een relatief pad zoals ../lib/task. Gebruik geen ~ of @ in imports. Gebruik alleen deze pakketten: ' + availablePackages.join(', ') + '. Begin direct met de code en herhaal het bestandspad niet.'
+    const implementationPrompt = 'Houd het bestand compact en onder ' + maxFileChars + ' tekens. Schrijf Nuxt 4-code in TypeScript. Gebruik <script setup lang="ts"> in Vue-componenten. In Nuxt 4 wijst ~ naar de map app/, niet naar de reporoot. Importeer bestanden uit lib/ daarom met een relatief pad zoals ../lib/task en nooit met ~/lib. Importeer ref, computed en andere Vue-functies expliciet uit "vue". Importeer alleen bestanden die bestaan of in de geplande paden staan en verzin geen modules zoals ~/types. Gebruik alleen deze pakketten: ' + availablePackages.join(', ') + '. Begin direct met de code en herhaal het bestandspad niet.'
+    const testPrompt = 'Houd het bestand compact en onder ' + maxFileChars + ' tekens. Schrijf Vitest-tests voor de bestaande implementatie. De omgeving is happy-dom. describe, it, expect, vi en beforeEach zijn globaal beschikbaar. Test een Vue-component met mount uit @vue/test-utils. Zet vi.mock bovenaan het bestand. Importeer code met een relatief pad zoals ../lib/task. Gebruik geen ~ of @ in imports. Gebruik alleen deze pakketten: ' + availablePackages.join(', ') + '. Begin direct met de code en herhaal het bestandspad niet.'
     const checkName = phase === 'implementation' ? 'Nuxt-build' : 'Vitest'
     let passed = false
     let pending = phaseFiles
@@ -219,6 +219,8 @@ async function sourcePaths(workspace: string) {
   ))).flat().filter(allowed).sort()
 }
 
+const maxFileChars = 9000
+
 async function sourceContext(workspace: string, target: string, plan: PlannedFile[], contextTokens: number) {
   const existing = await sourcePaths(workspace)
   const preferred = [...new Set([target, ...plan.map(file => file.path), ...existing.filter(path => path.startsWith('lib/'))])]
@@ -231,8 +233,12 @@ async function sourceContext(workspace: string, target: string, plan: PlannedFil
     const source = await readFile(join(workspace, path), 'utf8')
     if (path === target) {
       // Het model schrijft het hele bestand terug. Een fragment zou de rest ervan wissen.
-      if (source.length > 12_000) {
-        throw new Error(path + ' is te groot (' + source.length + ' tekens) om veilig te herschrijven. Splits het bestand in kleinere onderdelen.')
+      if (source.length > maxFileChars) {
+        // Een te groot bestand past niet veilig in de context: toon alleen de exports en laat het compact herschrijven.
+        const exported = source.split('\n').filter(line => /^\s*export\b/.test(line)).join('\n').slice(0, 2000)
+        snippets.push('--- ' + path + ' (bestaand bestand is te groot: ' + source.length + ' tekens). Schrijf het compact opnieuw, maximaal ' + maxFileChars + ' tekens, en behoud deze exports:\n' + exported)
+        remaining -= exported.length + path.length + 150
+        continue
       }
       snippets.push('--- ' + path + ' (huidige volledige inhoud)\n' + source)
       remaining -= source.length + path.length + 25
@@ -411,6 +417,10 @@ export async function precheck(workspace: string, written: PlannedFile[], planne
       const count = (pattern: RegExp) => source.match(pattern)?.length ?? 0
       if (!/<(?:template|script)[\s>]/.test(source)) fail('bevat geen <template> of <script>. Schrijf een volledig Vue-bestand.')
       else if (count(/<template[\s>]/g) !== count(/<\/template>/g) || count(/<script[\s>]/g) !== count(/<\/script>/g)) fail('heeft een niet-gesloten <template> of <script>. Sluit alle blokken.')
+    }
+    if (source.length > maxFileChars) {
+      fail('is te groot (' + source.length + ' tekens, maximaal ' + maxFileChars + '). Schrijf compacter: minder helpers, geen dubbele code, geen lange commentaren. Houd alle bestaande exports.')
+      continue
     }
     for (const match of source.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*)(['"])([^'"\n]+)\1/g)) {
       const specifier = match[2]!
