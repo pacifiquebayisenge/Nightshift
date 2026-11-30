@@ -156,7 +156,7 @@ onUnmounted(() => clearInterval(poll))
         <div v-else :key="selected.id" class="project-view">
           <header class="project-heading">
             <h1>{{ selected.title }}</h1>
-            <span class="badge status" role="status"><span class="status-dot"></span>{{ status }}</span>
+            <span class="badge project-status" role="status"><span class="status-dot"></span>{{ status }}</span>
           </header>
 
           <div class="conversation-grid">

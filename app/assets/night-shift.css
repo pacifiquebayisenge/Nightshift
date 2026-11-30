@@ -42,7 +42,7 @@ h2 { display: flex; align-items: center; gap: .65rem; font-weight: 750; }
 .project-view { display: grid; gap: 1.5rem; }
 .project-heading { display: flex; align-items: start; justify-content: space-between; flex-wrap: wrap; gap: .8rem; }
 .project-heading h1 { font-size: clamp(2rem, 4vw, 3.4rem); }
-.status.badge { height: auto; padding: .3rem .65rem; border: 1px solid #d7e9df; color: #285341; background: #ecf8f0; font-weight: 700; }
+.project-status.badge { height: auto; padding: .3rem .65rem; border: 1px solid #d7e9df; color: #285341; background: #ecf8f0; font-weight: 700; }
 .status-dot, .event-dot { flex: none; width: .48rem; height: .48rem; border-radius: 50%; background: #559678; }
 .welcome { display: grid; grid-template-columns: minmax(0, 1fr) 11rem; align-items: center; gap: 1rem; min-height: 19rem; overflow: hidden; border: 1px solid #e8dcf4; border-radius: 1.6rem; padding: clamp(1.35rem, 5vw, 4rem); background: radial-gradient(ellipse at 88% 0%, #fff0d7, transparent 53%), linear-gradient(125deg,#fbf5ff,#ece0fa); }
 .welcome h1 { max-width: 10ch; font-size: clamp(2.7rem, 6vw, 5rem); }
