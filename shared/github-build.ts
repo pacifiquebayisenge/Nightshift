@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process'
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import { ask } from './model.ts'
+import { ask, developerModel } from './model.ts'
 import { activity } from './activity.ts'
 import { db } from './db.ts'
 
@@ -69,6 +69,7 @@ export async function buildOnGitHub(input: {
   const context = await sourceContext(workspace)
   const priorFailure = db.prepare('SELECT result FROM ticket_runs WHERE build_id = ? AND ticket_index = ?').get(buildId, ticketIndex)?.result
   let feedback = typeof priorFailure === 'string' ? priorFailure : ''
+  let repairing = /TAP version |SyntaxError:|ERR_MODULE_NOT_FOUND/.test(feedback)
   let verified = false
   if (feedback.includes('SyntaxError: Unexpected identifier')) {
     let repaired = false
@@ -85,6 +86,7 @@ export async function buildOnGitHub(input: {
       const check = await verifyAttempt(workspace)
       verified = check.passed
       feedback = check.output
+      repairing = !check.passed
     }
   }
   for (let attempt = 1; !verified && attempt <= 3; attempt++) {
@@ -95,11 +97,12 @@ export async function buildOnGitHub(input: {
         type: 'array', minItems: 1, maxItems: 12, items: { type: 'object', required: ['path', 'content'], properties: {
           path: { type: 'string' }, content: { type: 'string' },
         } },
-      } } }, { trace, think: false },
+      } } }, { trace, think: false, model: developerModel(repairing), keepAlive: 0 },
     ) as { files?: { path: string; content: string }[] }
     const files = result?.files
     if (!Array.isArray(files) || !files.length || files.length > 12 || !files.every(file =>
       typeof file?.path === 'string' && allowed(file.path) && typeof file.content === 'string' && file.content.length <= 50_000)) {
+      repairing = true
       feedback = 'Gebruik volledige bestanden met een geldig relatief pad in app/, lib/ of tests/.'
       continue
     }
@@ -112,6 +115,7 @@ export async function buildOnGitHub(input: {
     const check = await verifyAttempt(workspace)
     verified = check.passed
     feedback = check.output
+    repairing = !check.passed
   }
   if (!verified) throw new Error(feedback || 'Geen geslaagde verificatie.')
   await git('add', '--', 'app', ...['lib', 'tests'].filter(dir => existsSync(join(workspace, dir))))
