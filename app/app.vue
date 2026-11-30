@@ -15,6 +15,7 @@ type Project = ProjectSummary & {
     status: string
     brief: string
     error: string | null
+    github: { name: string; repo: string | null; pr: string | null } | null
     runs: { ticket_index: number; status: string; workspace: string | null; result: string | null }[]
     tickets: { title: string; criteria: string[] }[]
   }
@@ -132,7 +133,10 @@ function ticketsIn(column: string) {
 
 const openTicketCount = computed(() => ticketsIn('todo').length)
 
-function ticketAction(action: string, ticketIndex?: number, fields?: { title: string; criteria: string }) {
+const githubName = ref('')
+const githubDescription = ref('')
+
+function ticketAction(action: string, ticketIndex?: number, fields?: { title: string; criteria: string } | { github: { name: string; description: string } }) {
   return run(async () => {
     const updated = await $fetch<Project>('/api/projects', {
       method: 'POST',
@@ -252,12 +256,26 @@ onUnmounted(() => clearInterval(poll))
           <section v-if="selected.build" class="board-section">
             <div class="board-toolbar">
               <h2><span class="section-icon peach"><LayoutGrid :size="18" /></span> Ticketbord</h2>
-              <button v-if="selected.build.status === 'planned' && (openTicketCount || activeTicket)" class="btn tactile mint"
+              <button v-if="selected.build.github && (openTicketCount || activeTicket)" class="btn tactile mint"
                 :disabled="busy || activeTicket || !!ticketEdit" @click="ticketAction('execute-all')">
                 <span v-if="activeTicket" class="loading loading-spinner loading-xs" aria-hidden="true"></span>
                 {{ activeTicket ? 'Uitvoering bezig' : 'Start uitvoering' }}
               </button>
             </div>
+            <form v-if="selected.build.status === 'planned' && !selected.build.github" class="card surface ticket-editor"
+              @submit.prevent="ticketAction('execute-all', undefined, { github: { name: githubName, description: githubDescription } })">
+              <h3>Nieuw privéproject op GitHub</h3>
+              <label for="repo-name">Reponaam</label>
+              <input id="repo-name" v-model.trim="githubName" class="input field" pattern="[A-Za-z0-9][A-Za-z0-9-]*" maxlength="80" required>
+              <label for="repo-description">GitHub-beschrijving</label>
+              <input id="repo-description" v-model.trim="githubDescription" class="input field" maxlength="300" required>
+              <p class="muted">Night Shift bouwt alle tickets in één Nuxt-app. Eerdere losse proefresultaten worden vervangen.</p>
+              <button class="btn tactile mint" :disabled="busy || activeTicket || !!ticketEdit">Maak repo en start bouw</button>
+            </form>
+            <p v-if="selected.build.github?.repo" class="action-row">
+              <a class="link" :href="'https://github.com/' + selected.build.github.repo" target="_blank" rel="noopener">GitHub-repo</a>
+              <a v-if="selected.build.github.pr" class="link" :href="selected.build.github.pr" target="_blank" rel="noopener">Draft PR bekijken</a>
+            </p>
             <form v-if="ticketEdit" class="card surface ticket-editor" @submit.prevent="saveTicket">
               <h3>Ticket aanpassen</h3>
               <label for="ticket-title">Titel</label>
@@ -288,7 +306,7 @@ onUnmounted(() => clearInterval(poll))
                     <ul><li v-for="(criterion, number) in ticket.criteria" :key="number">{{ criterion }}</li></ul>
                     <p v-if="ticket.run?.workspace" class="break-all">{{ ticket.run.workspace }}</p>
                     <pre v-if="ticket.run?.result" class="max-h-48 overflow-auto whitespace-pre-wrap text-xs">{{ ticket.run.result }}</pre>
-                    <button v-if="!ticket.run || ticket.run.status === 'failed'" class="btn btn-sm tactile mint"
+                    <button v-if="selected.build.github && (!ticket.run || ticket.run.status === 'failed')" class="btn btn-sm tactile mint"
                       :disabled="busy || activeTicket || !!ticketEdit" @click="ticketAction('execute-ticket', ticket.index)">
                       {{ ticket.run ? 'Opnieuw uitvoeren' : 'Voer ticket uit' }}
                     </button>

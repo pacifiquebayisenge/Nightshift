@@ -31,6 +31,15 @@ export default defineEventHandler(async (event) => {
       if (!latest || latest.id !== body.buildId || latest.status !== 'planned') fail(409, 'De planning is intussen gewijzigd.')
       if (latest.runs.some(run => run.status === 'queued' || run.status === 'running')) fail(409, 'Wacht tot de uitvoering is gestopt.')
       const index = body.ticketIndex
+      if (body.action === 'execute-all' && body.github && !latest.github) {
+        const name = requiredText(body.github.name, 80)
+        const description = requiredText(body.github.description, 300)
+        if (!/^[a-z0-9][a-z0-9-]*$/i.test(name)) fail(400, 'Gebruik letters, cijfers en streepjes voor de reponaam.')
+        db.prepare('INSERT INTO github_builds (build_id, name, description) VALUES (?, ?, ?)').run(latest.id, name, description)
+        db.prepare("DELETE FROM ticket_runs WHERE build_id = ?").run(latest.id)
+        log(id, 'GitHub-oplevering gekozen. Alle tickets worden in één Nuxt-project gebouwd.')
+        latest.runs.length = 0
+      }
       const all = body.action === 'execute-all'
       if (!all && (!Number.isInteger(index) || !latest.tickets[index])) fail(400, 'Ongeldig ticket.')
       const existing = latest.runs.find(run => run.ticket_index === index)
@@ -68,6 +77,7 @@ export default defineEventHandler(async (event) => {
       if (!latest?.build || latest.build.id !== body.buildId) fail(409, 'De planning is intussen gewijzigd.')
       if (latest.build.runs.some(run => run.status === 'queued' || run.status === 'running')) fail(409, 'Wacht tot het ticket is uitgevoerd.')
       db.prepare('DELETE FROM ticket_runs WHERE build_id = ?').run(latest.build.id)
+      db.prepare('DELETE FROM github_builds WHERE build_id = ?').run(latest.build.id)
       db.prepare('DELETE FROM builds WHERE id = ?').run(latest.build.id)
       db.prepare('UPDATE projects SET brief = ?, revision = revision + 1 WHERE id = ?')
         .run(latest.build.brief, id)

@@ -49,3 +49,24 @@ Per ticket blijft de map gelijk: `.night-shift/workspaces/<planning-id>/ticket-<
 Herstelpogingen werken de bestanden in die map bij. De laatste testuitvoer
 staat op de kaart. Oude mappen van vóór deze wijziging blijven bewaard. Deze versie levert één geïsoleerde
 module per ticket op. App-integratie, GitHub-PR’s en preview volgen later.
+
+## Opleveren op GitHub
+
+Installeer GitHub CLI (`gh`), meld je op je eigen machine aan en start Docker.
+Vul bij het geplande ticketbord een vrije reponaam en beschrijving in en klik
+op **Maak repo en start bouw**. De worker gebruikt je aangemelde GitHub-account
+om een privé-repo te maken. De goedgekeurde productbrief staat in de README.
+
+De basis staat op `master`. Elk ticket krijgt een eigen branch. Na de tests en
+Nuxt-build pusht Night Shift die branch en integreert hij die in
+`nightshift/integration`. Bij een fout pauzeert de wachtrij. Als alle tickets
+zijn geïntegreerd, verschijnt een draft PR naar `master` op het ticketbord.
+
+Haal de integratiebranch op om vóór de merge te testen:
+
+```sh
+git clone --branch nightshift/integration https://github.com/<owner>/<repo>.git
+cd <repo>
+npm install
+npm run dev
+```

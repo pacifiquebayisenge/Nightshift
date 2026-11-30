@@ -18,6 +18,9 @@ db.exec(`
     brief TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'queued',
     tickets TEXT, error TEXT
   );
+  CREATE TABLE IF NOT EXISTS github_builds (
+    build_id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL, repo TEXT, pr TEXT
+  );
   CREATE TABLE IF NOT EXISTS ticket_runs (
     id TEXT PRIMARY KEY, build_id TEXT NOT NULL, ticket_index INTEGER NOT NULL,
     status TEXT NOT NULL, workspace TEXT, result TEXT,
@@ -39,6 +42,7 @@ export function project(id: string) {
     build: build ? {
       ...build,
       tickets: build.tickets ? JSON.parse(String(build.tickets)) : [],
+      github: db.prepare('SELECT * FROM github_builds WHERE build_id = ?').get(build.id) ?? null,
       runs: db.prepare('SELECT * FROM ticket_runs WHERE build_id = ?').all(build.id),
     } : null,
     events: db.prepare('SELECT * FROM events WHERE project_id = ? ORDER BY id DESC').all(id),

@@ -1,3 +1,4 @@
+import { buildOnGitHub } from './github-build.ts'
 import { execFile } from 'node:child_process'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { resolve, join } from 'node:path'
@@ -30,66 +31,75 @@ export async function executeTicket() {
   try {
     const tickets = JSON.parse(String(run.tickets))
     const index = Number(run.ticket_index)
-    const root = resolve('.night-shift', 'workspaces')
-    workspace = join(root, String(run.build_id), 'ticket-' + (index + 1))
-    await mkdir(workspace, { recursive: true, mode: 0o755 })
-    const previous = await readFiles(run.workspace ? String(run.workspace) : workspace)
-    let repair = previous ? {
-      ...previous, output: String(run.result ?? 'Hervat het ticket met de bestaande bestanden.'),
-    } : undefined
-    const related = await Promise.all(db.prepare(`SELECT ticket_index, workspace FROM ticket_runs
-      WHERE build_id = ? AND status IN ('review', 'done') AND workspace IS NOT NULL
-      ORDER BY ticket_index LIMIT 10`).all(run.build_id).map(async row => {
-      const files = await readFiles(String(row.workspace))
-      return { ticket: tickets[Number(row.ticket_index)], implementation: files?.implementation.slice(0, 4000) }
-    }))
-    const context = { brief: run.brief, ticket: tickets[index], related }
-    const maxAttempts = 3
+    const target = db.prepare('SELECT name, description, repo FROM github_builds WHERE build_id = ?').get(run.build_id) as
+      {name: string; description: string; repo: string | null} | undefined
+    if (target) {
+      const delivery = await buildOnGitHub({buildId: String(run.build_id), projectId, ticketIndex: index, brief: String(run.brief), tickets, target})
+      workspace = delivery.workspace
+      result = delivery.result
+      status = 'review'
+    } else {
+      const root = resolve('.night-shift', 'workspaces')
+      workspace = join(root, String(run.build_id), 'ticket-' + (index + 1))
+      await mkdir(workspace, { recursive: true, mode: 0o755 })
+      const previous = await readFiles(run.workspace ? String(run.workspace) : workspace)
+      let repair = previous ? {
+        ...previous, output: String(run.result ?? 'Hervat het ticket met de bestaande bestanden.'),
+      } : undefined
+      const related = await Promise.all(db.prepare(`SELECT ticket_index, workspace FROM ticket_runs
+        WHERE build_id = ? AND status IN ('review', 'done') AND workspace IS NOT NULL
+        ORDER BY ticket_index LIMIT 10`).all(run.build_id).map(async row => {
+        const files = await readFiles(String(row.workspace))
+        return { ticket: tickets[Number(row.ticket_index)], implementation: files?.implementation.slice(0, 4000) }
+      }))
+      const context = { brief: run.brief, ticket: tickets[index], related }
+      const maxAttempts = 3
 
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      if (repair) {
-        const message = 'Developer herstelt de testfout. Poging ' + attempt + ' van ' + maxAttempts + '.'
-        report(message)
-        log(projectId, message)
-      }
-      const files = await generateFiles(context, trace, repair)
-      for (const [index, name] of filenames.entries()) {
-        await writeFile(join(workspace, name), files[index]!, { mode: 0o644 })
-      }
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        if (repair) {
+          const message = 'Developer herstelt de testfout. Poging ' + attempt + ' van ' + maxAttempts + '.'
+          report(message)
+          log(projectId, message)
+        }
+        const files = await generateFiles(context, trace, repair)
+        for (const [index, name] of filenames.entries()) {
+          await writeFile(join(workspace, name), files[index]!, { mode: 0o644 })
+        }
 
-      db.prepare('UPDATE ticket_runs SET workspace = ? WHERE id = ?').run(workspace, id)
-      if (/(?:\bfrom\s*|\bimport\s*\(?\s*)['"]\.\/implementation\.mjs['"]/.test(files[0])) {
-        result = 'implementation.mjs importeert zichzelf. Definieer en exporteer de benodigde API in implementation.mjs. Alleen het testbestand importeert die module.'
-        report(result)
-        repair = { implementation: files[0], tests: files[1], output: result }
+        db.prepare('UPDATE ticket_runs SET workspace = ? WHERE id = ?').run(workspace, id)
+        if (/(?:\bfrom\s*|\bimport\s*\(?\s*)['"]\.\/implementation\.mjs['"]/.test(files[0])) {
+          result = 'implementation.mjs importeert zichzelf. Definieer en exporteer de benodigde API in implementation.mjs. Alleen het testbestand importeert die module.'
+          report(result)
+          repair = { implementation: files[0], tests: files[1], output: result }
+          db.prepare('UPDATE ticket_runs SET result = ? WHERE id = ?').run(result, id)
+          continue
+        }
+
+        report('Tests starten in Docker. Poging ' + attempt + ' van ' + maxAttempts + '.')
+        const container = 'night-shift-' + id + '-' + workspace.split('/').at(-1)
+        let check = await runTests(workspace, container)
+        const missing = check.output.match(/ReferenceError: (describe|it|test|before|after|beforeEach|afterEach) is not defined/)
+        if (!check.passed && missing && check.output.includes('file:///work/implementation.test.mjs:')) {
+          const name = missing[1]!
+          const fixed = "import { " + name + " } from 'node:test'\n" + files[1]
+          await writeFile(join(workspace, filenames[1]), fixed)
+          files[1] = fixed
+          report('Ontbrekende Node-testimport aangevuld: ' + name + '. Hertest zonder Ollama.')
+          check = await runTests(workspace, container + '-import')
+        }
+        result = check.output
         db.prepare('UPDATE ticket_runs SET result = ? WHERE id = ?').run(result, id)
-        continue
+        if (check.passed) {
+          status = 'review'
+          break
+        }
+        repair = { implementation: files[0], tests: files[1], output: check.output }
       }
-
-      report('Tests starten in Docker. Poging ' + attempt + ' van ' + maxAttempts + '.')
-      const container = 'night-shift-' + id + '-' + workspace.split('/').at(-1)
-      let check = await runTests(workspace, container)
-      const missing = check.output.match(/ReferenceError: (describe|it|test|before|after|beforeEach|afterEach) is not defined/)
-      if (!check.passed && missing && check.output.includes('file:///work/implementation.test.mjs:')) {
-        const name = missing[1]!
-        const fixed = "import { " + name + " } from 'node:test'\n" + files[1]
-        await writeFile(join(workspace, filenames[1]), fixed)
-        files[1] = fixed
-        report('Ontbrekende Node-testimport aangevuld: ' + name + '. Hertest zonder Ollama.')
-        check = await runTests(workspace, container + '-import')
-      }
-      result = check.output
-      db.prepare('UPDATE ticket_runs SET result = ? WHERE id = ?').run(result, id)
-      if (check.passed) {
-        status = 'review'
-        break
-      }
-      repair = { implementation: files[0], tests: files[1], output: check.output }
     }
   } catch (failure) {
     const error = failure as { code?: string; stderr?: string; stdout?: string; message?: string }
     result = error.code === 'ENOENT'
-      ? 'Docker ontbreekt. Start Docker en voer het ticket opnieuw uit.'
+      ? 'Een vereiste tool ontbreekt. Controleer Docker, Git en GitHub CLI.'
       : (error.stderr?.trim() || error.stdout?.trim() || error.message || result).slice(0, 8000)
   }
 
