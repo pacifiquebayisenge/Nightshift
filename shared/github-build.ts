@@ -151,11 +151,12 @@ export async function buildOnGitHub(input: {
             'Ticket: ' + JSON.stringify(ticket).slice(0, 1800),
             'Te schrijven bestand en exports: ' + JSON.stringify(file).slice(0, 800),
             'Geplande paden: ' + files.map(entry => entry.path).join(', '),
-            'Foutuitvoer:\n' + feedback.slice(0, 1800),
+            'Foutuitvoer:\n' + feedbackFor(file.path, feedback).slice(0, 1800),
             context,
           ].join('\n\n'), undefined, modelOptions,
         )
-        const output = typeof response === 'string' ? cleanGenerated(response) : ''
+        const cleaned = typeof response === 'string' ? cleanGenerated(response) : ''
+        const output = file.path.endsWith('.ts') ? pureTypeScript(cleaned) : cleaned
         if (!output || output.length > 30_000) {
           throw new Error('Qwen gaf geen bruikbare inhoud voor ' + file.path + '.')
         }
@@ -280,7 +281,8 @@ export async function reviewExisting(workspace: string, ticketName: string, opti
         ['Huidige ticket: ' + ticketName, 'Te verbeteren bestand: ' + JSON.stringify(file).slice(0, 800), 'Geplande paden: ' + files.map(entry => entry.path).join(', '), 'Gevonden probleem:\n' + problem.slice(0, 1200), context].join('\n\n'),
         undefined, options,
       )
-      const output = typeof response === 'string' ? cleanGenerated(response) : ''
+      const cleaned = typeof response === 'string' ? cleanGenerated(response) : ''
+      const output = file.path.endsWith('.ts') ? pureTypeScript(cleaned) : cleaned
       if (!output || output.length > 30_000) continue
       await mkdir(resolve(workspace, file.path, '..'), { recursive: true })
       await writeFile(join(workspace, file.path), output)
@@ -330,6 +332,7 @@ async function sourceContext(workspace: string, target: string, plan: PlannedFil
   for (const path of preferred) {
     if (origin && path === origin.from) continue
     if (!present.has(path)) continue
+    if (target.endsWith('.ts') && path.endsWith('.vue')) continue
     const source = await readFile(join(workspace, path), 'utf8')
     if (path === target) {
       // Het model schrijft het hele bestand terug. Een fragment zou de rest ervan wissen.
@@ -505,6 +508,20 @@ export async function repairTargets(workspace: string, files: PlannedFile[], pha
 }
 
 // Haal de code uit het modelantwoord. Het model herhaalt soms de bestandskop uit de context. Dat is geen code.
+// Een .ts-bestand is pure TypeScript. Zet het model er toch een Vue-bestand in, dan blijft alleen de TypeScript over.
+export function pureTypeScript(source: string) {
+  const script = source.match(/<script\b[^>]*>([\s\S]*?)<\/script>/)
+  if (script) return script[1]!.trim() + '\n'
+  const index = source.search(/^\s*<(?:template|style)\b/m)
+  return index > 0 ? source.slice(0, index).trim() + '\n' : source
+}
+
+// Bij een snelle controle hoort bij elk bestand alleen zijn eigen melding. Meldingen over andere bestanden verwarren het model.
+export function feedbackFor(path: string, feedback: string) {
+  const own = feedback.split('\n').filter(line => line.startsWith(path + ':'))
+  return own.length ? own.join('\n') : feedback
+}
+
 export function cleanGenerated(response: string) {
   let text = response.trim().replace(/^```[^\n]*\n([\s\S]*?)\n```$/, '$1').trim()
   const header = /^(?:---\s*)?(?:(?:file|bestand)\s*:\s*)?(?:app|lib|tests)\/[\w./-]+\.(?:vue|ts|css)(?:\s*\([^)]*\))?\s*(?:\n|$)/i
@@ -543,7 +560,9 @@ export async function precheck(workspace: string, written: PlannedFile[], planne
     const destination = join(workspace, path)
     if (!existsSync(destination)) continue
     const source = await readFile(destination, 'utf8')
-    const fail = (message: string, size = false) => problems.push({ path, message: path + ': ' + message, size })
+    const fail = (message: string, size = false) => {
+      if (!problems.some(problem => problem.path === path && problem.message === path + ': ' + message)) problems.push({ path, message: path + ': ' + message, size })
+    }
     if (path.endsWith('.ts') && /^\s*<(?:script|template|style)\b/m.test(source)) {
       fail('bevat Vue-code (<script>, <template> of <style>). Zet Vue-code alleen in .vue-bestanden en schrijf hier pure TypeScript.')
       continue
@@ -607,7 +626,7 @@ export async function fixRootLibImports(workspace: string, files: PlannedFile[],
       (original, prefix: string, quote: string, specifier: string) => {
         // Het model telt soms één map te veel of te weinig in een relatief pad. Herstel het als er één duidelijke kandidaat is.
         if (importExists(present, localTarget(path, specifier)!)) return original
-        const tail = specifier.replace(/^(?:\.\.?\/)+/, '').replace(/\.m?js$/, '')
+        const tail = specifier.replace(/^(?:\.\.?\/)+/, '').replace(/\.(?:m?js|ts)$/, '')
         const matches = [...present].filter(file => !file.startsWith('tests/') && file !== path && file.replace(/\.ts$/, '').endsWith(tail) && (file.replace(/\.ts$/, '') === tail || file.replace(/\.ts$/, '').endsWith('/' + tail)))
         if (matches.length !== 1) return original
         const local = relative(dirname(path), matches[0]!.replace(/\.ts$/, ''))
