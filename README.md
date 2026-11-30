@@ -33,5 +33,17 @@ door de worker te starten met `pnpm worker --retry-failed`.
 | `OLLAMA_MODEL` | `qwen3.5:9b` |
 | `NIGHT_SHIFT_DB` | `.night-shift/project.sqlite` |
 
-Deze versie is bedoeld voor lokaal gebruik op loopback. De volgende bouwstap is
-ticketuitvoering met een Git-workspace, QA en een lokale preview.
+Deze versie is bedoeld voor lokaal gebruik op loopback.
+
+## Een ticket uitvoeren
+
+Start Docker op je Mac. Open een bestaand ticket op het bord en klik op
+**Voer ticket uit**. De worker maakt een zelfstandige JavaScript-module en een
+testbestand onder `.night-shift/workspaces`. Hij voert het testbestand uit in
+een container zonder netwerk en met de bestanden alleen-lezen gemount.
+Docker haalt de Node-image op als die lokaal ontbreekt. Na geslaagde tests
+verschijnt het ticket in **Review**. De kaart toont de map en de testuitvoer.
+Bij een fout kun je het ticket opnieuw uitvoeren.
+
+Elke uitvoering gebruikt een eigen map. Deze versie levert één geïsoleerde
+module per ticket op. App-integratie, GitHub-PR’s en preview volgen later.

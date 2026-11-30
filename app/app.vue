@@ -15,6 +15,7 @@ type Project = ProjectSummary & {
     status: string
     brief: string
     error: string | null
+    runs: { ticket_index: number; status: string; workspace: string | null; result: string | null }[]
     tickets: { title: string; criteria: string[] }[]
   }
 }
@@ -103,13 +104,34 @@ function reopen() {
   })))
 }
 
+const activeTicket = computed(() => selected.value?.build?.runs.some(run =>
+  run.status === 'queued' || run.status === 'running',
+))
+
+function ticketsIn(column: string) {
+  const build = selected.value?.build
+  return build?.tickets.map((ticket, index) => {
+    const run = build.runs.find(entry => entry.ticket_index === index)
+    const stage = run?.status === 'review' ? 'review' : run?.status === 'running' ? 'doing' : 'todo'
+    return { ...ticket, index, run, stage }
+  }).filter(ticket => ticket.stage === column) ?? []
+}
+
+function execute(index: number) {
+  return run(async () => show(await $fetch<Project>('/api/projects', {
+    method: 'POST',
+    body: { action: 'execute-ticket', id: selected.value?.id, buildId: selected.value?.build?.id, ticketIndex: index },
+  })))
+}
+
 onMounted(() => {
   poll = setInterval(async () => {
-    const id = selected.value?.id
-    if (!id || busy.value || selected.value?.build?.status !== 'queued') return
+    const project = selected.value
+    const build = project?.build
+    if (!project || !build || busy.value || !(build.status === 'queued' || activeTicket.value)) return
     try {
-      const updated = await $fetch<Project>('/api/projects', { query: { id } })
-      if (selected.value?.id === id && selected.value.build?.status === 'queued' && selected.value.build.id === updated.build?.id && !busy.value) show(updated)
+      const updated = await $fetch<Project>('/api/projects', { query: { id: project.id } })
+      if (selected.value === project && !busy.value) show(updated)
     } catch {
       // A temporary connection loss can be retried on the next refresh.
     }
@@ -191,7 +213,7 @@ onUnmounted(() => clearInterval(poll))
               <h2><span class="section-icon mint"><ClipboardList :size="18" /></span> Productbrief</h2>
               <textarea v-model="brief" class="textarea field" aria-label="Productbrief" rows="10" maxlength="24000" :readonly="!!selected.build" />
               <button v-if="!selected.build" class="btn tactile mint" :disabled="busy || !brief.trim()" @click="approve">Start planning <ArrowUpRight :size="17" /></button>
-              <button v-else class="btn tactile subtle" :disabled="busy" @click="reopen">Brief heropenen</button>
+              <button v-else class="btn tactile subtle" :disabled="busy || activeTicket" @click="reopen">Brief heropenen</button>
             </section>
           </div>
 
@@ -201,15 +223,23 @@ onUnmounted(() => clearInterval(poll))
             <p v-if="selected.build.error" class="alert error-box" role="alert">{{ selected.build.error }}</p>
             <div class="board">
               <section v-for="column in columns" :key="column.id" class="board-column" :class="column.id">
-                <h3><component :is="column.icon" :size="14" />{{ column.label }}<span class="badge count">{{ column.id === 'todo' ? selected.build.tickets.length : 0 }}</span></h3>
-                <TransitionGroup v-if="column.id === 'todo'" name="message" tag="div" class="ticket-list">
-                  <details v-for="(ticket, index) in selected.build.tickets" :key="index" class="ticket">
+                <h3><component :is="column.icon" :size="14" />{{ column.label }}<span class="badge count">{{ ticketsIn(column.id).length }}</span></h3>
+                <TransitionGroup name="message" tag="div" class="ticket-list">
+                  <details v-for="ticket in ticketsIn(column.id)" :key="ticket.index" class="ticket">
                     <summary>{{ ticket.title }}</summary>
                     <p>Acceptatiecriteria</p>
                     <ul><li v-for="(criterion, number) in ticket.criteria" :key="number">{{ criterion }}</li></ul>
+                    <p v-if="ticket.run?.status === 'queued'">Wacht op Developer</p>
+                    <p v-if="ticket.run?.status === 'running'">Developer werkt aan dit ticket.</p>
+                    <p v-if="ticket.run?.workspace" class="break-all">{{ ticket.run.workspace }}</p>
+                    <pre v-if="ticket.run?.result" class="max-h-48 overflow-auto whitespace-pre-wrap text-xs">{{ ticket.run.result }}</pre>
+                    <button v-if="!ticket.run || ticket.run.status === 'failed'" class="btn btn-sm tactile mint"
+                      :disabled="busy || activeTicket" @click="execute(ticket.index)">
+                      {{ ticket.run ? 'Opnieuw uitvoeren' : 'Voer ticket uit' }}
+                    </button>
                   </details>
                 </TransitionGroup>
-                <p v-if="column.id !== 'todo' || !selected.build.tickets.length" class="empty-column">Geen tickets</p>
+                <p v-if="!ticketsIn(column.id).length" class="empty-column">Geen tickets</p>
               </section>
             </div>
           </section>

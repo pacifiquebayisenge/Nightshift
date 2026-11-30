@@ -1,3 +1,4 @@
+import { executeTicket } from './shared/developer.ts'
 import { activity } from './shared/activity.ts'
 import { hasBriefBody } from './shared/brief.ts'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -62,5 +63,5 @@ while (!stopping) {
   // A queued brief stays queued until the result is saved. An interrupted request can be repeated.
   const build = db.prepare("SELECT id, project_id, brief FROM builds WHERE status = 'queued' ORDER BY rowid LIMIT 1").get()
   if (build) await plan({ id: String(build.id), project_id: String(build.project_id), brief: String(build.brief) })
-  else await delay(1000)
+  else if (!await executeTicket()) await delay(1000)
 }

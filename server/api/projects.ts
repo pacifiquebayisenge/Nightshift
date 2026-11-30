@@ -25,10 +25,28 @@ export default defineEventHandler(async (event) => {
 
   const id = requiredText(body?.id, 100)
   const current = project(id) ?? fail(404, 'Project bestaat niet.')
+  if (body.action === 'execute-ticket') {
+    return transaction(() => {
+      const latest = project(id)?.build
+      const index = body.ticketIndex
+      if (!latest || latest.id !== body.buildId || latest.status !== 'planned') fail(409, 'De planning is intussen gewijzigd.')
+      if (!Number.isInteger(index) || !latest.tickets[index]) fail(400, 'Ongeldig ticket.')
+      if (latest.runs.some(run => run.status === 'queued' || run.status === 'running')) fail(409, 'Er loopt al een ticketuitvoering.')
+      const existing = latest.runs.find(run => run.ticket_index === index)
+      if (existing && existing.status !== 'failed') fail(409, 'Dit ticket ligt al ter review.')
+      db.prepare(`INSERT INTO ticket_runs (id, build_id, ticket_index, status) VALUES (?, ?, ?, 'queued')
+        ON CONFLICT (build_id, ticket_index) DO UPDATE SET status = 'queued', workspace = NULL, result = NULL`)
+        .run(randomUUID(), latest.id, index)
+      log(id, 'Ticket klaargezet voor de Developer.')
+      return project(id)
+    })
+  }
   if (body.action === 'reopen') {
     return transaction(() => {
       const latest = project(id)
       if (!latest?.build || latest.build.id !== body.buildId) fail(409, 'De planning is intussen gewijzigd.')
+      if (latest.build.runs.some(run => run.status === 'queued' || run.status === 'running')) fail(409, 'Wacht tot het ticket is uitgevoerd.')
+      db.prepare('DELETE FROM ticket_runs WHERE build_id = ?').run(latest.build.id)
       db.prepare('DELETE FROM builds WHERE id = ?').run(latest.build.id)
       db.prepare('UPDATE projects SET brief = ?, revision = revision + 1 WHERE id = ?')
         .run(latest.build.brief, id)

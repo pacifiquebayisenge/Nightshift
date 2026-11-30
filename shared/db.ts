@@ -18,6 +18,11 @@ db.exec(`
     brief TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'queued',
     tickets TEXT, error TEXT
   );
+  CREATE TABLE IF NOT EXISTS ticket_runs (
+    id TEXT PRIMARY KEY, build_id TEXT NOT NULL, ticket_index INTEGER NOT NULL,
+    status TEXT NOT NULL, workspace TEXT, result TEXT,
+    UNIQUE (build_id, ticket_index)
+  );
   CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
     detail TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -31,7 +36,11 @@ export function project(id: string) {
   return {
     ...row,
     messages: JSON.parse(String(row.messages)),
-    build: build ? { ...build, tickets: build.tickets ? JSON.parse(String(build.tickets)) : [] } : null,
+    build: build ? {
+      ...build,
+      tickets: build.tickets ? JSON.parse(String(build.tickets)) : [],
+      runs: db.prepare('SELECT * FROM ticket_runs WHERE build_id = ?').all(build.id),
+    } : null,
     events: db.prepare('SELECT * FROM events WHERE project_id = ? ORDER BY id DESC').all(id),
   }
 }
