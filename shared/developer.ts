@@ -29,43 +29,33 @@ export async function executeTicket() {
   report('Ticket opgepakt.')
   try {
     const ticket = JSON.parse(String(run.tickets))[Number(run.ticket_index)]
-    const generated = await ask(
-      'Implementeer alleen het geselecteerde ticket als een zelfstandige JavaScript-module zonder npm-packages. Geef volledige ES-modulecode in implementation en echte node:test-tests met asserts in tests. Importeer de module via ./implementation.mjs. Gebruik de rest van de brief als context. Geef uitsluitend de twee codevelden zonder Markdown.',
-      { brief: run.brief, ticket },
-      { type: 'object', required: ['implementation', 'tests'], properties: {
-        implementation: { type: 'string' }, tests: { type: 'string' },
-      } },
-      { trace, think: false },
-    ) as { implementation?: unknown; tests?: unknown } | null
-    const files = [generated?.implementation, generated?.tests]
-    if (!files.every(file => typeof file === 'string' && file.trim() && file.length <= 50_000)) {
-      throw new Error('De Developer leverde geen volledige module en test aan.')
-    }
-
     const root = resolve('.night-shift', 'workspaces')
     await mkdir(root, { recursive: true, mode: 0o700 })
-    workspace = await mkdtemp(join(root, 'ticket-'))
-    await chmod(workspace, 0o755)
-    for (const [index, name] of filenames.entries()) {
-      await writeFile(join(workspace, name), String(files[index]), { flag: 'wx' })
-    }
+    let repair: { implementation: string; tests: string; output: string } | undefined
+    const maxAttempts = 3
 
-    report('Bestanden opgeslagen. Tests starten in Docker.')
-    const output = await exec('docker', [
-      'run', '--rm', '--name', 'night-shift-' + id, '--network', 'none', '--read-only',
-      '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--pids-limit', '64',
-      '--memory', '256m', '--cpus', '1', '--user', '1000:1000',
-      '--mount', 'type=bind,src=' + workspace + ',dst=/work,readonly',
-      '--workdir', '/work', 'node:24-alpine', 'node', '--test', filenames[1],
-    ], { timeout: 120_000, maxBuffer: 64_000 }).catch(async error => {
-      if (error.killed) await exec('docker', ['rm', '-f', 'night-shift-' + id], { timeout: 5000 }).catch(() => {})
-      throw error
-    })
-    if (!/^# tests [1-9]\d*$/m.test(output.stdout) || !/^# pass [1-9]\d*$/m.test(output.stdout)) {
-      throw new Error('De testuitvoer toont geen geslaagde test.')
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      if (repair) {
+        const message = 'Developer herstelt de testfout. Poging ' + attempt + ' van ' + maxAttempts + '.'
+        report(message)
+        log(projectId, message)
+      }
+      const files = await generateFiles(run.brief, ticket, trace, repair)
+      workspace = await mkdtemp(join(root, 'ticket-'))
+      await chmod(workspace, 0o755)
+      for (const [index, name] of filenames.entries()) {
+        await writeFile(join(workspace, name), files[index]!, { flag: 'wx' })
+      }
+
+      report('Tests starten in Docker. Poging ' + attempt + ' van ' + maxAttempts + '.')
+      const check = await runTests(workspace, 'night-shift-' + id + '-' + workspace.split('/').at(-1))
+      result = check.output
+      if (check.passed) {
+        status = 'review'
+        break
+      }
+      repair = { implementation: files[0], tests: files[1], output: check.output }
     }
-    status = 'review'
-    result = output.stdout.slice(0, 8000)
   } catch (failure) {
     const error = failure as { code?: string; stderr?: string; stdout?: string; message?: string }
     result = error.code === 'ENOENT'
@@ -84,4 +74,48 @@ export async function executeTicket() {
   })
   report(status === 'review' ? 'Tests geslaagd. Ticket staat in Review.' : 'Ticketuitvoering mislukt. ' + JSON.stringify(result.slice(0, 1000)))
   return true
+}
+
+async function generateFiles(
+  brief: unknown,
+  ticket: unknown,
+  trace: { agent: string; projectId: string },
+  repair?: { implementation: string; tests: string; output: string },
+): Promise<[string, string]> {
+  const generated = await ask(
+    'Implementeer alleen dit ticket als zelfstandige JavaScript ES-module voor Node.js 24. Gebruik geen npm-packages, Deno of Bun. Zet alleen productiecode in implementation en tests met node:test en node:assert/strict in tests. Importeer ./implementation.mjs. Geef volledige bestanden zonder Markdown. Als repair aanwezig is, gebruik de vorige bestanden en testuitvoer om de oorzaak te verhelpen. Behoud de acceptatiecriteria en verwijder of versoepel geen geldige assertions om een test te laten slagen.',
+    { brief, ticket, repair },
+    { type: 'object', required: ['implementation', 'tests'], properties: {
+      implementation: { type: 'string' }, tests: { type: 'string' },
+    } },
+    { trace, think: false },
+  ) as { implementation?: unknown; tests?: unknown } | null
+  const implementation = generated?.implementation
+  const tests = generated?.tests
+  if (typeof implementation !== 'string' || !implementation.trim() || implementation.length > 50_000
+    || typeof tests !== 'string' || !tests.trim() || tests.length > 50_000) {
+    throw new Error('De Developer leverde geen volledige module en test aan.')
+  }
+  return [implementation, tests]
+}
+
+async function runTests(workspace: string, container: string) {
+  let output: string
+  try {
+    const execution = await exec('docker', [
+      'run', '--rm', '--name', container, '--network', 'none', '--read-only',
+      '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--pids-limit', '64',
+      '--memory', '256m', '--cpus', '1', '--user', '1000:1000',
+      '--mount', 'type=bind,src=' + workspace + ',dst=/work,readonly',
+      '--workdir', '/work', 'node:24-alpine', 'node', '--test', '--test-reporter=tap', filenames[1],
+    ], { timeout: 120_000, maxBuffer: 64_000 })
+    output = execution.stdout
+  } catch (failure) {
+    const error = failure as { code?: number; killed?: boolean; stdout?: string; stderr?: string }
+    if (error.killed) await exec('docker', ['rm', '-f', container], { timeout: 5000 }).catch(() => {})
+    if (error.code !== 1 || !error.stdout?.startsWith('TAP version ')) throw failure
+    return { passed: false, output: [error.stdout, error.stderr].filter(Boolean).join('\n').slice(0, 8000) }
+  }
+  const passed = /^# pass [1-9]\d*$/m.test(output) && /^# fail 0$/m.test(output)
+  return { passed, output: output.slice(0, 8000) || 'De testuitvoer toont geen geslaagde test.' }
 }
