@@ -104,3 +104,18 @@ h2 { display: flex; align-items: center; gap: .65rem; font-weight: 750; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+.ticket-running { box-shadow: 0 2px 0 #d8ae99, inset 0 0 0 1px #e8bbaa; }
+.ticket .ticket-activity {
+  display: flex;
+  align-items: center;
+  gap: .4rem;
+  margin: 0 0 .45rem;
+  padding: .25rem .4rem;
+  border-radius: .4rem;
+  color: #634036;
+  background: #fceadf;
+  font-size: .75rem;
+  font-weight: 700;
+}
+.ticket-spinner { flex: none; }

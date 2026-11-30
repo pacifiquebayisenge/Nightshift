@@ -225,12 +225,16 @@ onUnmounted(() => clearInterval(poll))
               <section v-for="column in columns" :key="column.id" class="board-column" :class="column.id">
                 <h3><component :is="column.icon" :size="14" />{{ column.label }}<span class="badge count">{{ ticketsIn(column.id).length }}</span></h3>
                 <TransitionGroup name="message" tag="div" class="ticket-list">
-                  <details v-for="ticket in ticketsIn(column.id)" :key="ticket.index" class="ticket">
+                  <div v-for="ticket in ticketsIn(column.id)" :key="ticket.index" class="ticket" :class="{ 'ticket-running': ticket.run?.status === 'running' }">
+                  <div v-if="ticket.run?.status === 'running'" class="ticket-activity" role="status">
+                    <span class="loading loading-spinner loading-xs ticket-spinner" aria-hidden="true"></span>
+                    Developer werkt aan dit ticket
+                  </div>
+                  <p v-else-if="ticket.run?.status === 'queued'" class="ticket-activity" role="status">Wacht op Developer</p>
+                  <details>
                     <summary>{{ ticket.title }}</summary>
                     <p>Acceptatiecriteria</p>
                     <ul><li v-for="(criterion, number) in ticket.criteria" :key="number">{{ criterion }}</li></ul>
-                    <p v-if="ticket.run?.status === 'queued'">Wacht op Developer</p>
-                    <p v-if="ticket.run?.status === 'running'">Developer werkt aan dit ticket.</p>
                     <p v-if="ticket.run?.workspace" class="break-all">{{ ticket.run.workspace }}</p>
                     <pre v-if="ticket.run?.result" class="max-h-48 overflow-auto whitespace-pre-wrap text-xs">{{ ticket.run.result }}</pre>
                     <button v-if="!ticket.run || ticket.run.status === 'failed'" class="btn btn-sm tactile mint"
@@ -238,6 +242,7 @@ onUnmounted(() => clearInterval(poll))
                       {{ ticket.run ? 'Opnieuw uitvoeren' : 'Voer ticket uit' }}
                     </button>
                   </details>
+                  </div>
                 </TransitionGroup>
                 <p v-if="!ticketsIn(column.id).length" class="empty-column">Geen tickets</p>
               </section>
