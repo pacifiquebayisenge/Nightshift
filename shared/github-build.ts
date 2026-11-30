@@ -1,4 +1,3 @@
-import { stripTypeScriptTypes } from 'node:module'
 import { existsSync } from "node:fs"
 import { execFile } from 'node:child_process'
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
@@ -9,14 +8,15 @@ import { activity } from './activity.ts'
 import { db } from './db.ts'
 
 const exec = promisify(execFile)
-const image = 'nightshift-nuxt:4.7.0'
+const image = 'nightshift-nuxt:4.7.0-vitest'
 const dependencies = JSON.stringify({
   private: true, type: 'module',
-  scripts: { dev: 'nuxt dev', build: 'nuxt build', test: 'node --test' },
+  scripts: { dev: 'nuxt dev', build: 'nuxt build', test: 'vitest run --config vitest.config.ts' },
+  devDependencies: { vitest: '4.1.0', typescript: '5.9.3' },
   dependencies: { nuxt: '4.7.0', vue: '3.5.46', 'vue-router': '4.6.4' },
 }, null, 2)
 const filePattern = /^(?:app|tests|lib)\/(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+$/
-const allowed = (path: string) => filePattern.test(path) && /\.(vue|[cm]?js|ts|css)$/.test(path)
+const allowed = (path: string) => filePattern.test(path) && (path.startsWith('tests/') ? path.endsWith('.test.ts') : /\.(vue|ts|css)$/.test(path))
 
 export async function buildOnGitHub(input: {
   buildId: string; projectId: string; ticketIndex: number; brief: string; tickets: { title: string; criteria: string[] }[]
@@ -66,55 +66,49 @@ export async function buildOnGitHub(input: {
   // Reuse the same checkout and branch after a retry.
   await git('checkout', '-B', branch, integration)
   const ticket = tickets[ticketIndex]!
-  const context = await sourceContext(workspace)
+  await writeFile(join(workspace, 'package.json'), dependencies + '\n')
+  await writeFile(join(workspace, 'vitest.config.ts'), "import { defineConfig } from 'vitest/config'\nexport default defineConfig({ test: { include: ['tests/**/*.test.ts'] } })\n")
   const priorFailure = db.prepare('SELECT result FROM ticket_runs WHERE build_id = ? AND ticket_index = ?').get(buildId, ticketIndex)?.result
   let feedback = typeof priorFailure === 'string' ? priorFailure : ''
-  let verified = false
-  if (feedback.includes('SyntaxError: Unexpected identifier')) {
-    let repaired = false
-    for (const path of Object.keys(context)) {
-      if (!path.startsWith('tests/') || !path.endsWith('.mjs')) continue
-      const source = await readFile(join(workspace, path), 'utf8')
-      const fixed = normalizeTest(source)
-      if (fixed === source) continue
-      await writeFile(join(workspace, path), fixed)
-      repaired = true
-    }
-    if (repaired) {
-      activity(trace.agent, projectId, 'TypeScript-syntax uit .mjs-tests gehaald. Hertest zonder Ollama.')
-      const check = await verifyAttempt(workspace)
-      verified = check.passed
+  for (const phase of ['implementation', 'tests'] as const) {
+    const purpose = phase === 'implementation'
+      ? 'Implementeer alleen dit ticket in Nuxt 4 en TypeScript. Gebruik app/ of lib/. Gebruik <script setup lang="ts"> in Vue-componenten. Schrijf nu geen tests.'
+      : 'Schrijf alleen Vitest-tests in tests/*.test.ts. Importeer describe, it en expect uit vitest en gebruik de bestaande bestanden en exports. Wijzig de productiecode niet.'
+    activity(trace.agent, projectId, phase === 'implementation' ? 'TypeScript-implementatie.' : 'Vitest-tests op de bestaande implementatie.')
+    let passed = false
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const output = await ask(
+        purpose + ' Behoud bestaand gedrag. Geef 1 tot 3 gewijzigde volledige bestanden als {files:[{path,content}]}. Installeer geen dependencies. Gebruik feedback om alleen de relevante bestanden te herstellen.',
+        { brief, ticket, files: await sourceContext(workspace), feedback: feedback.slice(-8000) },
+        { type: 'object', required: ['files'], properties: { files: {
+          type: 'array', minItems: 1, maxItems: 3, items: { type: 'object', required: ['path', 'content'], properties: {
+            path: { type: 'string' }, content: { type: 'string' },
+          } },
+        } } }, { trace, think: false, keepAlive: 0 },
+      ) as { files?: { path: string; content: string }[] }
+      const files = output?.files
+      if (!Array.isArray(files) || !files.length || files.length > 3 || !files.every(file =>
+        typeof file?.path === 'string' && allowed(file.path) && file.path.startsWith('tests/') === (phase === 'tests')
+        && typeof file.content === 'string' && file.content.trim() && file.content.length <= 30_000)) {
+        feedback = 'Geef volledige bestanden in de map en extensie voor deze stap.'
+        continue
+      }
+      for (const file of files) {
+        const destination = join(workspace, file.path)
+        await mkdir(resolve(destination, '..'), { recursive: true })
+        await writeFile(destination, file.content)
+      }
+      const check = await verifyAttempt(workspace, phase)
       feedback = check.output
+      if (check.passed) {
+        passed = true
+        break
+      }
     }
+    if (!passed) throw new Error(phase + ': ' + feedback)
+    feedback = ''
   }
-  for (let attempt = 1; !verified && attempt <= 3; attempt++) {
-    const result = await ask(
-      'Bouw dit ticket in de gedeelde Nuxt 4-app. Gebruik de bestaande code en behoud eerder gedrag. Geef alleen gewijzigde volledige bestanden als {files:[{path,content}]}. Gebruik app/ voor Nuxt, lib/ voor gedeelde logica en tests/ voor Node-tests met node:test en bestandsnamen eindigend op .test.mjs. Schrijf .mjs-tests in JavaScript en gebruik alleen imports van waarden. Voeg minstens één echte test toe of pas een bestaande toetsbare test aan. Gebruik geen nieuwe dependencies. Herstel de fout uit feedback indien aanwezig.',
-      { brief, ticket, tickets, files: await sourceContext(workspace), feedback },
-      { type: 'object', required: ['files'], properties: { files: {
-        type: 'array', minItems: 1, maxItems: 12, items: { type: 'object', required: ['path', 'content'], properties: {
-          path: { type: 'string' }, content: { type: 'string' },
-        } },
-      } } }, { trace, think: false, keepAlive: 0 },
-    ) as { files?: { path: string; content: string }[] }
-    const files = result?.files
-    if (!Array.isArray(files) || !files.length || files.length > 12 || !files.every(file =>
-      typeof file?.path === 'string' && allowed(file.path) && typeof file.content === 'string' && file.content.length <= 50_000)) {
-      feedback = 'Gebruik volledige bestanden met een geldig relatief pad in app/, lib/ of tests/.'
-      continue
-    }
-    for (const file of files) {
-      const destination = join(workspace, file.path)
-      await mkdir(resolve(destination, '..'), { recursive: true })
-      await writeFile(destination, file.path.startsWith('tests/') && file.path.endsWith('.mjs') ? normalizeTest(file.content) : file.content)
-    }
-    activity(trace.agent, projectId, 'Nuxt-build en projecttests draaien in Docker.')
-    const check = await verifyAttempt(workspace)
-    verified = check.passed
-    feedback = check.output
-  }
-  if (!verified) throw new Error(feedback || 'Geen geslaagde verificatie.')
-  await git('add', '--', 'app', ...['lib', 'tests'].filter(dir => existsSync(join(workspace, dir))))
+  await git('add', '--', 'package.json', 'vitest.config.ts', ...await sourcePaths(workspace))
   const changed = (await git('diff', '--cached', '--name-only')).stdout.trim()
   if (!changed) throw new Error('Dit ticket leverde geen codewijziging op.')
   await git('-c', 'user.name=Night Shift', '-c', 'user.email=nightshift@users.noreply.github.com', 'commit', '-m', 'Ticket ' + (ticketIndex + 1) + ': ' + ticket.title)
@@ -133,15 +127,18 @@ export async function buildOnGitHub(input: {
   return { workspace, result: feedback.slice(-8000) + '\nBranch: ' + url + '/tree/' + branch }
 }
 
-async function sourceContext(workspace: string) {
+async function sourcePaths(workspace: string) {
   const directories = ['app', 'lib', 'tests'].filter(dir => existsSync(join(workspace, dir)))
-  const paths = (await Promise.all(directories.map(async dir =>
+  return (await Promise.all(directories.map(async dir =>
     (await readdir(join(workspace, dir), { recursive: true, withFileTypes: true }))
       .filter(entry => entry.isFile()).map(entry => join(entry.parentPath, entry.name).slice(workspace.length + 1)),
   ))).flat().filter(allowed).sort()
+}
+
+async function sourceContext(workspace: string) {
   const files: Record<string, string> = {}
   let remaining = 36_000
-  for (const path of paths) {
+  for (const path of await sourcePaths(workspace)) {
     if (remaining <= 0) break
     const content = (await readFile(join(workspace, path), 'utf8')).slice(0, remaining)
     files[path] = content
@@ -150,7 +147,7 @@ async function sourceContext(workspace: string) {
   return files
 }
 
-async function verify(workspace: string) {
+async function verify(workspace: string, phase: 'implementation' | 'tests') {
   const available = await exec('docker', ['image', 'inspect', image], { timeout: 15_000 }).then(() => true, () => false)
   if (!available) {
     // Install only our fixed scaffold dependencies. Generated files are mounted later.
@@ -164,24 +161,15 @@ async function verify(workspace: string) {
     'run', '--rm', '--network', 'none', '--cap-drop', 'ALL',
     '--security-opt', 'no-new-privileges', '--pids-limit', '128', '--memory', '1536m', '--cpus', '2',
     '--mount', 'type=bind,src=' + workspace + ',dst=/source,readonly', image,
-    'sh', '-ec', 'cp -r /source/app /app; for dir in lib tests; do if [ -d /source/$dir ]; then cp -r /source/$dir /app; fi; done; cp /source/nuxt.config.ts /app; node --test --test-reporter=tap "tests/**/*.test.mjs" > /tmp/tests.tap || { cat /tmp/tests.tap; exit 1; }; cat /tmp/tests.tap; grep -Eq "^# pass [1-9][0-9]*$" /tmp/tests.tap; npm run build',
+    'sh', '-ec', 'cp -r /source/app /app; for dir in lib tests; do if [ -d /source/$dir ]; then cp -r /source/$dir /app; fi; done; cp /source/nuxt.config.ts /source/vitest.config.ts /app; ' +
+      (phase === 'implementation' ? 'npm run build' : 'npm test'),
   ], { timeout: 180_000, maxBuffer: 256_000 })
   return stdout
 }
 
-function normalizeTest(source: string) {
-  if (!/\bimport\s+type\b|\bimport\s*\{[^}]*\btype\s+[\w$]+/.test(source)) return source
+async function verifyAttempt(workspace: string, phase: 'implementation' | 'tests') {
   try {
-    return stripTypeScriptTypes(source)
-  } catch {
-    // Let the test runner report syntax that cannot be stripped.
-    return source
-  }
-}
-
-async function verifyAttempt(workspace: string) {
-  try {
-    return { passed: true, output: await verify(workspace) }
+    return { passed: true, output: await verify(workspace, phase) }
   } catch (failure) {
     const error = failure as { code?: unknown; stderr?: string; stdout?: string; message?: string }
     if (error.code !== 1) throw failure

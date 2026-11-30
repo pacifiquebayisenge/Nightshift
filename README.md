@@ -57,8 +57,10 @@ Vul bij het geplande ticketbord een vrije reponaam en beschrijving in en klik
 op **Maak repo en start bouw**. De worker gebruikt je aangemelde GitHub-account
 om een privé-repo te maken. De goedgekeurde productbrief staat in de README.
 
-De basis staat op `master`. Elk ticket krijgt een eigen branch. Na de tests en
-Nuxt-build pusht Night Shift die branch en integreert hij die in
+De basis staat op `master`. Elk ticket krijgt een eigen branch. Qwen schrijft
+eerst de Nuxt-implementatie in TypeScript en Night Shift controleert de build.
+Daarna schrijft Qwen apart de Vitest-tests in `tests/**/*.test.ts`. Na een
+geslaagde Vitest-run pusht Night Shift de branch en integreert hij die in
 `nightshift/integration`. Bij een fout pauzeert de wachtrij. Als alle tickets
 zijn geïntegreerd, verschijnt een draft PR naar `master` op het ticketbord.
 
