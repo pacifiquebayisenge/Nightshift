@@ -6,7 +6,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "dev": "nuxt dev --host 127.0.0.1",
+    "dev": "nuxt dev --host 127.0.0.1 --port 1997",
     "build": "nuxt build",
     "worker": "node worker.ts"
   },

@@ -24,7 +24,7 @@ const image = 'nightshift-nuxt:' + createHash('sha256').update(dependencies).dig
 // Onder pnpm kun je alleen directe dependencies importeren. Dit zijn de pakketten die het model mag gebruiken.
 const availablePackages = [...Object.keys(packageJson.dependencies), ...Object.keys(packageJson.devDependencies)]
 const vitestConfig = "import { defineConfig } from 'vitest/config'\nimport vue from '@vitejs/plugin-vue'\nexport default defineConfig({ plugins: [vue()], test: { environment: 'happy-dom', globals: true, include: ['tests/**/*.test.ts'] } })\n"
-const startInstructions = '`pnpm install` gevolgd door `pnpm dev`.\nTests draaien met `pnpm test`.\nInstalleer pnpm ' + pnpmVersion + ' met `corepack enable` of `npm install -g pnpm@' + pnpmVersion + '`.\n'
+const startInstructions = '`pnpm install` gevolgd door `pnpm dev`. De app draait op http://localhost:3000.\nTests draaien met `pnpm test`.\nInstalleer pnpm ' + pnpmVersion + ' met `corepack enable` of `npm install -g pnpm@' + pnpmVersion + '`.\n'
 const filePattern = /^(?:app|tests|lib)\/(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+$/
 const allowed = (path: string) => filePattern.test(path) && (path.startsWith('tests/') ? path.endsWith('.test.ts') : /\.(vue|ts|css)$/.test(path))
 
@@ -60,7 +60,7 @@ export async function buildOnGitHub(input: {
   const push = (...refs: string[]) => git('-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential', 'push', 'origin', ...refs)
   if (!await git('rev-parse', '--verify', 'master').then(() => true, () => false)) {
     await writeFile(join(workspace, 'package.json'), dependencies + '\n')
-    await writeFile(join(workspace, 'nuxt.config.ts'), 'export default defineNuxtConfig({})\n')
+    await writeFile(join(workspace, 'nuxt.config.ts'), "export default defineNuxtConfig({\n  devServer: { host: 'localhost', port: 3000 },\n})\n")
     await writeFile(join(workspace, '.gitignore'), 'node_modules/\n.nuxt/\n.output/\n')
     await writeFile(join(workspace, 'README.md'), '# ' + target.name + '\n\n' + brief + '\n\n## Lokaal starten\n\n' + startInstructions)
     await mkdir(join(workspace, 'app'), { recursive: true })

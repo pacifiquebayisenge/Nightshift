@@ -14,7 +14,8 @@ pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-Open http://127.0.0.1:3000. Start de planner in een tweede terminal vanuit
+Open http://127.0.0.1:1997. Night Shift gebruikt bewust poort 1997, zodat de
+gegenereerde Nuxt-apps op poort 3000 kunnen draaien. Start de planner in een tweede terminal vanuit
 dezelfde repo.
 
 ```sh
