@@ -1,3 +1,4 @@
+import { activity } from './shared/activity.ts'
 import { hasBriefBody } from './shared/brief.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import { db, log, transaction } from './shared/db.ts'
@@ -15,11 +16,13 @@ const ticketSchema = {
 }
 
 async function plan(build: { id: string; project_id: string; brief: string }) {
+  const trace = { agent: 'Project Manager', projectId: build.project_id }
+  activity(trace.agent, trace.projectId, 'Pakt goedgekeurde brief op voor ticketplanning.')
   try {
     if (!hasBriefBody(build.brief)) throw new Error('Deze productbrief heeft geen uitgewerkte inhoud. Heropen de brief en vul de eisen aan.')
     const tickets = await ask(
       'Je bent de Project Manager van Night Shift. Zet de goedgekeurde brief om in concrete tickets, in uitvoeringsvolgorde. Geef per ticket een titel en toetsbare acceptatiecriteria. Schrijf in de taal van de productbrief.',
-      { brief: build.brief }, ticketSchema,
+      { brief: build.brief }, ticketSchema, { trace },
     )
     if (!Array.isArray(tickets) || !tickets.length || tickets.length > 20 || !tickets.every(
       ticket => typeof ticket?.title === 'string' && ticket.title.trim() && Array.isArray(ticket.criteria)
@@ -28,13 +31,21 @@ async function plan(build: { id: string; project_id: string; brief: string }) {
     transaction(() => {
       const updated = db.prepare("UPDATE builds SET status = 'planned', tickets = ? WHERE id = ? AND status = 'queued'")
         .run(JSON.stringify(tickets), build.id)
-      if (updated.changes) log(build.project_id, 'Project Manager maakte ' + tickets.length + ' tickets.')
+      if (updated.changes) {
+        log(build.project_id, 'Project Manager maakte ' + tickets.length + ' tickets.')
+        activity(trace.agent, trace.projectId, tickets.length + ' tickets opgeslagen op het bord.')
+      } else {
+        activity(trace.agent, trace.projectId, 'Planning is heropend. Resultaat vervallen.')
+      }
     })
   } catch (error) {
     transaction(() => {
       const updated = db.prepare("UPDATE builds SET status = 'failed', error = ? WHERE id = ? AND status = 'queued'")
         .run(error instanceof Error ? error.message : 'Onbekende planningsfout', build.id)
-      if (updated.changes) log(build.project_id, 'Planning mislukt.')
+      if (updated.changes) {
+        log(build.project_id, 'Planning mislukt.')
+        activity(trace.agent, trace.projectId, 'Planning mislukt. Zie het ticketbord voor de foutmelding.')
+      }
     })
   }
 }
