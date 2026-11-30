@@ -71,24 +71,9 @@ export async function buildOnGitHub(input: {
   const report = (message: string) => activity(trace.agent, projectId, 'Ticket ' + (ticketIndex + 1) + '/' + tickets.length + ' · ' + message)
   const modelOptions = { trace, think: false, keepAlive: 0 }
   report('Bestandspaden en publieke exports plannen.')
-  const plan = await ask(
-    'Plan uitsluitend de bestanden voor dit ticket. Geef voor elk bestand het pad, het doel en de publieke exports. Geef geen code. Gebruik bestaande paden waar mogelijk. Kies app/ of lib/ voor Nuxt 4 en TypeScript en tests/ voor Vitest .test.ts. Gebruik een lege exports-lijst wanneer het bestand geen publieke exports heeft. Zet implementatiebestanden in afhankelijkheidsvolgorde.',
-    { ticket, paths: await sourcePaths(workspace) },
-    { type: 'object', required: ['files'], properties: { files: {
-      type: 'array', minItems: 2, maxItems: 8, items: { type: 'object', required: ['path', 'purpose', 'exports'], properties: {
-        path: { type: 'string' }, purpose: { type: 'string' }, exports: { type: 'array', items: { type: 'string' } },
-      } },
-    } } }, modelOptions,
-  ) as { files?: { path: string; purpose: string; exports: string[] }[] } | null
-  const files = plan?.files
-  if (!Array.isArray(files) || files.length < 2 || files.length > 8 || !files.every(file =>
-    typeof file?.path === 'string' && allowed(file.path) && typeof file.purpose === 'string'
-    && Array.isArray(file.exports) && file.exports.every(name => typeof name === 'string'))
-    || new Set(files.map(file => file.path)).size !== files.length
-    || !files.some(file => file.path.startsWith('tests/'))
-    || !files.some(file => !file.path.startsWith('tests/'))) {
-    throw new Error('Qwen gaf geen geldig bestandenplan met implementatie en Vitest-tests.')
-  }
+  const paths = await sourcePaths(workspace)
+  const files = await planImplementation(ticket, paths, modelOptions, report)
+  files.push({ path: 'tests/ticket-' + (ticketIndex + 1) + '.test.ts', purpose: 'Test de acceptatiecriteria van dit ticket met Vitest.', exports: [] })
   report('Bestandenplan: ' + files.map(file => file.path).join(', '))
   const priorFailure = db.prepare('SELECT result FROM ticket_runs WHERE build_id = ? AND ticket_index = ?').get(buildId, ticketIndex)?.result
   let feedback = typeof priorFailure === 'string' ? priorFailure : ''
@@ -196,4 +181,41 @@ async function verifyAttempt(workspace: string, phase: 'implementation' | 'tests
     if (error.code !== 1) throw failure
     return { passed: false, output: [error.stderr, error.stdout, error.message].filter(Boolean).join('\n').slice(-8000) }
   }
+}
+
+type PlannedFile = { path: string; purpose: string; exports: string[] }
+
+async function planImplementation(
+  ticket: { title: string; criteria: string[] },
+  paths: string[],
+  options: Parameters<typeof ask>[3],
+  report: (message: string) => void,
+): Promise<PlannedFile[]> {
+  let feedback = ''
+  const schema = { type: 'object', required: ['files'], properties: { files: {
+    type: 'array', minItems: 1, maxItems: 7, items: { type: 'object', required: ['path', 'purpose'], properties: {
+      path: { type: 'string' }, purpose: { type: 'string' }, exports: { type: 'array', items: { type: 'string' } },
+    } },
+  } } }
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const answer = await ask(
+      'Plan alleen implementatiebestanden voor dit ticket in afhankelijkheidsvolgorde. Gebruik paden zoals lib/task.ts of app/app.vue. Hergebruik bestaande paden. Geef elk bestand een doel en, indien van toepassing, de namen van publieke exports. Geef geen code of testbestanden.',
+      { ticket, paths, feedback }, schema, options,
+    ) as { files?: Partial<PlannedFile>[] } | null
+    const files = answer?.files
+    if (!Array.isArray(files) || files.length < 1 || files.length > 7) {
+      feedback = 'Geef een lijst met 1 tot 7 implementatiebestanden.'
+    } else if (files.some(file => typeof file?.path !== 'string' || !allowed(file.path) || file.path.startsWith('tests/'))) {
+      feedback = 'Gebruik alleen .ts-, .vue- of .css-paden in app/ of lib/, zonder ./ ervoor.'
+    } else if (new Set(files.map(file => file.path)).size !== files.length) {
+      feedback = 'Elk bestandspad mag maar één keer voorkomen.'
+    } else if (files.some(file => typeof file.purpose !== 'string' || !file.purpose.trim()
+      || (file.exports !== undefined && (!Array.isArray(file.exports) || file.exports.some(name => typeof name !== 'string'))))) {
+      feedback = 'Geef voor elk bestand een doel en eventueel een lijst met exportnamen.'
+    } else {
+      return files.map(file => ({ path: file.path!, purpose: file.purpose!, exports: file.exports ?? [] }))
+    }
+    report('Bestandenplan afgekeurd · poging ' + attempt + '/3 · ' + feedback)
+  }
+  throw new Error('Ongeldig bestandenplan na drie pogingen. ' + feedback)
 }
