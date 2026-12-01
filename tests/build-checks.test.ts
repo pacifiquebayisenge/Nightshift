@@ -231,3 +231,14 @@ describe('exportcontract', () => {
     expect(text).toContain("{ useTasksStore } from '../stores/tasks' (nog te schrijven)")
   })
 })
+
+describe('minimum aantal tickets', () => {
+  it('eist meer tickets bij een brief met veel eisen', async () => {
+    const { lintAll, minimumTickets } = await import('../shared/ticket-quality.ts')
+    const brief = '## Acceptatiecriteria\n' + Array.from({ length: 9 }, (_, index) => '- eis ' + index).join('\n')
+    expect(minimumTickets(brief)).toBe(3)
+    const one = [{ title: 'Alles', criteria: ['a'], files: [{ path: 'app/stores/a.ts', purpose: 'x' }] }]
+    expect(lintAll(one, brief)[0]).toMatch(/Te weinig tickets/)
+    expect(lintAll(one, '- één eis')).toEqual([])
+  })
+})

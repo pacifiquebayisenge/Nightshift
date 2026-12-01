@@ -65,8 +65,18 @@ export function lintTicket(ticket: PlannedTicket): string[] {
   return problems
 }
 
-export function lintAll(tickets: PlannedTicket[]) {
-  return tickets.flatMap((ticket, index) => lintTicket(ticket).map(problem => 'Ticket ' + (index + 1) + ' (' + ticket.title.slice(0, 50) + '): ' + problem))
+// Een brief met veel eisen kan niet in één ticket. Elk ticket mag ongeveer drie eisen dekken.
+export function minimumTickets(brief: string) {
+  const items = brief.split('\n').filter(line => /^\s*(?:[-*•]|\d+[.)])\s+\S/.test(line)).length
+  return items >= 4 ? Math.max(2, Math.ceil(items / 3)) : 1
+}
+
+export function lintAll(tickets: PlannedTicket[], brief = '') {
+  const minimum = minimumTickets(brief)
+  const count = tickets.length < minimum
+    ? ['Te weinig tickets: de brief heeft veel eisen en flows, maar je maakte ' + tickets.length + ' ticket(s). Maak minstens ' + minimum + ' kleine tickets, elk met één onderdeel, en laat geen eis weg.']
+    : []
+  return [...count, ...tickets.flatMap((ticket, index) => lintTicket(ticket).map(problem => 'Ticket ' + (index + 1) + ' (' + ticket.title.slice(0, 50) + '): ' + problem))]
 }
 
 export function isTicketList(value: unknown): value is PlannedTicket[] {

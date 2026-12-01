@@ -46,17 +46,18 @@ async function plan(build: { id: string; project_id: string; brief: string }) {
     let current = draft.map(normalizeTicket)
     // Kritische ronde: de PM beoordeelt zijn eigen plan met de regels en de gevonden problemen en verbetert het. Maximaal drie rondes.
     for (let round = 1; round <= 3; round++) {
-      const problems = lintAll(current)
+      const problems = lintAll(current, build.brief)
       if (!problems.length) break
       activity(trace.agent, trace.projectId, 'Kritische controle ronde ' + round + ': ' + problems.length + ' punt(en) om te verbeteren.')
       const revised = await ask(
         'Je bent de kritische reviewer van de Project Manager. Verbeter de ticketlijst. Los elk gevonden probleem op: splits te grote tickets, corrigeer paden, maak criteria concreet en toetsbaar, en houd de volgorde zo dat een ticket alleen op eerdere tickets steunt. Behoud wat goed is en voeg niets toe dat niet in de brief staat. ' + pmRules,
-        { brief: build.brief, tickets: current, problemen: problems }, ticketSchema, trace0,
+        { brief: build.brief, tickets: current, problemen: problems }, ticketSchema, { trace, think: false },
       )
-      if (!isTicketList(revised)) break
+      // Een verbetering mag splitsen, maar nooit samenvoegen of eisen laten vallen.
+      if (!isTicketList(revised) || revised.length < current.length) { activity(trace.agent, trace.projectId, 'Verbeterde lijst afgewezen (' + (isTicketList(revised) ? revised.length + ' in plaats van ' + current.length + ' tickets' : 'ongeldig') + ').'); continue }
       current = revised.map(normalizeTicket)
     }
-    const remaining = lintAll(current)
+    const remaining = lintAll(current, build.brief)
     if (remaining.length) activity(trace.agent, trace.projectId, 'Na de kritische controle blijven ' + remaining.length + ' opmerking(en) staan: ' + remaining.slice(0, 3).join(' | ').slice(0, 400))
     const tickets = current
     transaction(() => {
