@@ -293,3 +293,20 @@ describe('tests die types als waarde gebruiken', () => {
     expect(problems.join('\n')).toMatch(/alleen types/)
   })
 })
+
+describe('import.meta en mocks in Vitest', () => {
+  it('weigert import.meta.client in lib en vi.mockedModule in tests', async () => {
+    const { mkdtemp, mkdir, writeFile } = await import('node:fs/promises')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const { precheck } = await import('../shared/build-checks.ts')
+    const dir = await mkdtemp(join(tmpdir(), 'ns-'))
+    await mkdir(join(dir, 'lib'), { recursive: true })
+    await mkdir(join(dir, 'tests'), { recursive: true })
+    await writeFile(join(dir, 'lib/storage.ts'), 'export function readTasks() {\n  if (import.meta.client) { return [] }\n}\n')
+    await writeFile(join(dir, 'tests/a.test.ts'), "import { readTasks } from '../lib/storage'\nit('x', () => { Object.assign(vi.mockedModule, {}); expect(readTasks()).toEqual([]) })\n")
+    const files = [{ path: 'lib/storage.ts', purpose: '', exports: ['readTasks'] }, { path: 'tests/a.test.ts', purpose: '', exports: [] }]
+    const problems = await precheck(dir, files, files)
+    expect(problems.map(problem => problem.path).sort()).toEqual(['lib/storage.ts', 'tests/a.test.ts'])
+  })
+})

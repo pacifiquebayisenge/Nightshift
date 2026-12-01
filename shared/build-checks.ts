@@ -135,6 +135,15 @@ export async function precheck(workspace: string, written: PlannedFile[], planne
       else if (count(/<style[\s>]/g) !== count(/<\/style>/g)) fail('heeft een niet-gesloten <style>. Sluit alle blokken.')
       else if (count(/<template[\s>]/g) !== count(/<\/template>/g) || count(/<script[\s>]/g) !== count(/<\/script>/g)) fail('heeft een niet-gesloten <template> of <script>. Sluit alle blokken.')
     }
+    // import.meta.client bestaat alleen binnen Nuxt. In Vitest is het undefined, dus de client-code draait daar nooit.
+    if (/^(?:lib|shared|app\/stores|app\/composables)\//.test(path) && /import\.meta\.(?:client|server)/.test(source)) {
+      fail('gebruikt import.meta.client of import.meta.server. Dat bestaat niet in Vitest, waardoor de code daar niets doet en undefined teruggeeft. Gebruik typeof window !== "undefined" en geef altijd een waarde terug.')
+      continue
+    }
+    if (path.startsWith('tests/')) {
+      const banned = [/vi\.mockedModule/, /__NITRO_CONTEXT__/, /import\.meta\.(?:client|server)/, /vi\.mock\(\s*['"]\.{1,2}\//].find(pattern => pattern.test(source))
+      if (banned) { fail('bevat ' + banned.source.replace(/\\/g, '') + '. Dat bestaat niet of mockt de code die je moet testen. Importeer de echte functies, gebruik de echte localStorage van happy-dom (localStorage.clear() in beforeEach) en test alleen gedrag.'); continue }
+    }
     // Interfaces en types bestaan niet tijdens het draaien. Een test die ze als waarde gebruikt faalt altijd.
     if (path.startsWith('tests/')) {
       const types = await typeOnlyExports(workspace)
