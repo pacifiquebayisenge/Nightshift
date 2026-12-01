@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync } from "node:fs"
 import { execFile } from 'node:child_process'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, relative, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { ask, contextTokens as defaultContext, unloadCurrent } from './model.ts'
@@ -175,6 +175,33 @@ export async function buildOnGitHub(input: {
     await push('--force', branch)
     report('Tussentijds naar GitHub gepusht: ' + message)
   }
+  // Test eerst: het model schrijft uit het ticket een korte test, nog zonder implementatie. Die test is daarna de specificatie voor de code.
+  const testTarget = files.find(file => file.path.startsWith('tests/'))
+  let specTest = ''
+  if (testTarget) {
+    report('Schrijft eerst de testspecificatie ' + testTarget.path + ' uit het ticket.')
+    let hint = ''
+    for (let round = 1; round <= 2 && !specTest; round++) {
+      const answer = await ask(
+        testPrompt + ' De implementatie bestaat nog niet. Schrijf de test uitsluitend op basis van de acceptatiecriteria en de geplande exports. Maximaal 5 korte tests, elk met een concrete aanroep en een concrete verwachte uitkomst.' + hint + ' Geef alleen de volledige broncode als platte tekst, zonder uitleg.',
+        [
+          'Ticket: ' + JSON.stringify(ticket).slice(0, 1800),
+          'Te schrijven bestand: ' + testTarget.path,
+          'Geplande bestanden en exports (importeer exact deze paden en namen):\n' + await exportContract(workspace, testTarget.path, files),
+        ].join('\n\n'), undefined, modelOptions,
+      )
+      const cleaned = typeof answer === 'string' ? cleanGenerated(answer as string) : ''
+      if (cleaned.trim().length < 20) { hint = ' Het vorige antwoord was leeg.'; continue }
+      const destination = join(workspace, testTarget.path)
+      await mkdir(resolve(destination, '..'), { recursive: true })
+      await writeFile(destination, stripSelfImports(testTarget.path, cleaned))
+      const problems = await precheck(workspace, [testTarget], files)
+      await rm(destination, { force: true })
+      if (problems.length) { hint = ' Los dit op: ' + problems.map(problem => problem.message).join(' ').slice(0, 600); continue }
+      specTest = stripSelfImports(testTarget.path, cleaned)
+    }
+    report(specTest ? 'Testspecificatie klaar (' + specTest.length + ' tekens).' : 'Geen bruikbare testspecificatie. De code wordt zonder specificatie geschreven.')
+  }
   try {
   for (const phase of ['implementation', 'tests'] as const) {
     const phaseFiles = files.filter(file => file.path.startsWith('tests/') === (phase === 'tests'))
@@ -204,7 +231,7 @@ export async function buildOnGitHub(input: {
       if (assertionRepair) {
         // Beurtelings de test (1e en 3e poging) en de implementatie (2e poging) herstellen: een assertion kan aan beide kanten fout zijn.
         // Een resultaat van undefined of een ontbrekende functie wijst op de implementatie; begin daar.
-        const implementationFirst = /(?:Received|expected)[:\s+]*undefined|is not a function/.test(feedback)
+        const implementationFirst = Boolean(specTest) || /(?:Received|expected)[:\s+]*undefined|is not a function/.test(feedback)
         // Poging 1 is het eerste schrijven; het eerste herstel is dus poging 2.
         const repairTest = implementationFirst ? attempt % 2 === 1 : attempt % 2 === 0
         sidesTried.add(repairTest ? 'test' : 'implementation')
@@ -215,6 +242,12 @@ export async function buildOnGitHub(input: {
         report('Vitest-assertion · herstel van ' + (repairTest && testFiles.length ? 'de test' : 'de implementatie') + ': ' + pending.map(file => file.path).join(', '))
       }
       for (const file of pending) {
+        if (specTest && file.path.startsWith('tests/') && phase === 'tests' && !existsSync(join(workspace, file.path))) {
+          await mkdir(resolve(join(workspace, file.path), '..'), { recursive: true })
+          await writeFile(join(workspace, file.path), specTest)
+          report(file.path + ' uit de testspecificatie geplaatst (' + specTest.length + ' tekens).')
+          continue
+        }
         report('Schrijft ' + file.path + ' · poging ' + attempt + '/3.')
         const context = await sourceContext(workspace, file.path, files, contextTokens)
         const response = await ask(
@@ -230,6 +263,7 @@ export async function buildOnGitHub(input: {
             'Imports en exports (gebruik exact deze importpaden en namen, verzin niets anders):\n' + await exportContract(workspace, file.path, files),
             'Foutuitvoer:\n' + feedbackFor(file.path, feedback).slice(0, 1800),
             ...(previous && diffFor(previous.diff, file.path) ? ['Vorige poging voor ' + file.path + ' (diff, alleen ter informatie):\n' + diffFor(previous.diff, file.path).slice(0, Math.min(6000, Math.floor(contextTokens * 0.5)))] : []),
+            ...(specTest && !file.path.startsWith('tests/') ? ['Test die deze code moet laten slagen (specificatie, niet wijzigen). Geef exact dit gedrag terug, ook bij lege of ongeldige invoer:\n' + specTest.slice(0, 4000)] : []),
             context,
           ].join('\n\n'), undefined, modelOptions,
         )
