@@ -181,3 +181,27 @@ describe('hervatten na afbreken', () => {
     expect(db.prepare("SELECT ticket_index FROM ticket_runs WHERE status = 'queued' ORDER BY ticket_index").all().map(row => row.ticket_index)).toEqual([1, 2])
   })
 })
+
+describe('startstap', () => {
+  it('slaat eerdere stappen over met startAt en behoudt de stapnummers', async () => {
+    const { deps, calls } = setup([pass()], { startAt: 2 })
+    const outcome = await runLadder(deps)
+    expect(outcome).toMatchObject({ status: 'review', solvedStep: 2 })
+    expect(calls.map(call => call.model)).toEqual(['gemma4:12b-mlx@8192'])
+  })
+
+  it('herkent tickets met stores, componenten en pagina’s als zwaar', async () => {
+    const { isHeavyTicket } = await import('../shared/ticket-quality.ts')
+    expect(isHeavyTicket([{ path: 'lib/storage.ts' }, { path: 'shared/types.ts' }])).toBe(false)
+    expect(isHeavyTicket([{ path: 'app/stores/todo.ts' }])).toBe(true)
+    expect(isHeavyTicket([{ path: 'app/components/X.vue' }])).toBe(true)
+    expect(isHeavyTicket(undefined)).toBe(false)
+  })
+
+  it('leest heavyFromStep uit de configuratie en begrenst hem op het aantal stappen', async () => {
+    const { parseConfig } = await import('../shared/config.ts')
+    const base = { ladder: { steps: [{ model: 'a', contextTokens: 8192 }, { model: 'b', contextTokens: 8192 }], heavyFromStep: 5 } }
+    expect(parseConfig(base).ladder.heavyFromStep).toBe(2)
+    expect(parseConfig({ ladder: { steps: base.ladder.steps } }).ladder.heavyFromStep).toBe(1)
+  })
+})

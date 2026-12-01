@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 
 export type LadderStep = { model: string; contextTokens: number; raisedGpuLimit: boolean }
 export type NightShiftConfig = {
-  ladder: { steps: LadderStep[]; retriesPerStep: number; infraRetryPauseSeconds: number }
+  ladder: { steps: LadderStep[]; retriesPerStep: number; infraRetryPauseSeconds: number; heavyFromStep: number }
   gpuLimit: { enabled: boolean; limitMb: number }
 }
 
@@ -13,7 +13,7 @@ export const maxGpuLimitMb = 15360
 const fallback = (env: NodeJS.ProcessEnv): NightShiftConfig => ({
   ladder: {
     steps: [{ model: env.OLLAMA_MODEL ?? 'qwen3.5:9b', contextTokens: Number(env.NIGHTSHIFT_CONTEXT_TOKENS) || 16384, raisedGpuLimit: false }],
-    retriesPerStep: 0, infraRetryPauseSeconds: 60,
+    retriesPerStep: 0, infraRetryPauseSeconds: 60, heavyFromStep: 1,
   },
   gpuLimit: { enabled: false, limitMb: maxGpuLimitMb },
 })
@@ -39,6 +39,8 @@ export function parseConfig(raw: unknown): NightShiftConfig {
       steps: parsed,
       retriesPerStep: number(input.ladder?.retriesPerStep, 'ladder.retriesPerStep', 0, 0),
       infraRetryPauseSeconds: number(input.ladder?.infraRetryPauseSeconds, 'ladder.infraRetryPauseSeconds', 0, 60),
+      // Tickets met stores, componenten of pagina's beginnen bij deze stap. Een kleiner model faalt daar vaak en kost alleen tijd.
+      heavyFromStep: Math.min(number(input.ladder?.heavyFromStep, 'ladder.heavyFromStep', 1, 1), parsed.length),
     },
     // Nooit boven de grens voor deze machine, ook niet als het bestand dat vraagt.
     gpuLimit: { enabled: input.gpuLimit?.enabled !== false, limitMb: Math.min(requestedLimit, maxGpuLimitMb) },

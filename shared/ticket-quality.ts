@@ -95,3 +95,8 @@ export function isTicketList(value: unknown): value is PlannedTicket[] {
     && ticket.criteria.every((criterion: unknown) => typeof criterion === 'string' && criterion.trim())
     && (ticket.files === undefined || (Array.isArray(ticket.files) && ticket.files.every((file: unknown) => typeof (file as TicketFile)?.path === 'string' && typeof (file as TicketFile).purpose === 'string'))))
 }
+
+// Een ticket met een store, component, pagina of composable vraagt meer van een model dan een type of pure functie.
+export function isHeavyTicket(files?: { path: string }[]) {
+  return (files ?? []).some(file => /^app\/(?:stores|components|pages|composables|layouts)\//.test(file.path) || file.path.endsWith('.vue'))
+}

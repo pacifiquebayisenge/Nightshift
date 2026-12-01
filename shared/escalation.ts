@@ -20,6 +20,8 @@ export type EscalationDeps<T extends { result: string }> = {
   steps: LadderStep[]
   retriesPerStep: number
   infraPauseMs: number
+  // Eerste stap (1-based) die uitgevoerd wordt. Eerdere stappen worden overgeslagen, bijvoorbeeld voor tickets die een kleiner model niet aankan.
+  startAt?: number
   // Voert het ticket uit met deze stap. Een ModelFailure betekent dat de checks faalden, elke andere fout is infrastructuur.
   attempt: (input: { step: LadderStep; number: number; previous?: Previous }) => Promise<T>
   // De wijzigingen van de mislukte poging, voor de volgende stap.
@@ -42,6 +44,7 @@ export async function runLadder<T extends { result: string }>(deps: EscalationDe
   try {
     for (const [index, step] of deps.steps.entries()) {
       const number = index + 1
+      if (number < (deps.startAt ?? 1)) continue
       if (step.raisedGpuLimit && !raised) {
         // Zonder verhoogde limiet past het model van de latere stappen niet in het geheugen. Dan stoppen we hier.
         raised = await deps.gpu.raise()

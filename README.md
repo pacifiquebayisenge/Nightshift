@@ -119,6 +119,8 @@ De standaard is `qwen3.5:9b`. Stel `OLLAMA_MODEL` in om dit te wijzigen.
 
 ## Modelladder en GPU-limiet
 
+Met `ladder.heavyFromStep` in `nightshift.config.json` begint een ticket met een store, component of pagina (`app/stores`, `app/components`, `app/pages`, `app/composables`, `app/layouts` of een `.vue`-bestand) bij die stap. Standaard is dat stap 2, dus bij gemma. Kleine tickets met types of `lib/`-functies beginnen nog bij stap 1 (qwen). Zet de waarde op 1 om altijd bij stap 1 te beginnen.
+
 Elk ticket begint op stap 1 van de ladder. Een stap slaagt pas als de checks in
 Docker slagen: `pnpm exec nuxi typecheck`, `pnpm run build` en `pnpm test`
 (Vitest). De dependencies zitten vast in de Docker-image, dus er is geen

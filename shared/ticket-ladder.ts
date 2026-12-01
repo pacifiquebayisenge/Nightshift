@@ -4,6 +4,7 @@ import { promisify } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
 import { activity } from './activity.ts'
 import { loadConfig } from './config.ts'
+import { isHeavyTicket } from './ticket-quality.ts'
 import { runLadder, type AttemptRecord, type Outcome } from './escalation.ts'
 import { buildOnGitHub } from './github-build.ts'
 import { gpuLimit } from './gpu-limit.ts'
@@ -36,7 +37,10 @@ export async function runTicketLadder(input: Omit<Ticket, 'step' | 'previous'>) 
   const config = loadConfig()
   const workspace = resolve('.night-shift', 'github', input.buildId)
   const report = (message: string) => activity('Developer', input.projectId, 'Ticket ' + (input.ticketIndex + 1) + '/' + input.tickets.length + ' · ' + message)
+  const startAt = isHeavyTicket((input.tickets[input.ticketIndex] as { files?: { path: string }[] } | undefined)?.files) ? config.ladder.heavyFromStep : 1
+  if (startAt > 1) report('Dit ticket bevat een store, component of pagina. Stap 1 tot ' + (startAt - 1) + ' worden overgeslagen; start bij stap ' + startAt + ' (' + config.ladder.steps[startAt - 1]?.model + ').')
   const outcome = await runLadder({
+    startAt,
     steps: config.ladder.steps,
     retriesPerStep: config.ladder.retriesPerStep,
     infraPauseMs: config.ladder.infraRetryPauseSeconds * 1000,
