@@ -36,6 +36,7 @@ db.exec(`
 const runColumns = db.prepare('PRAGMA table_info(ticket_runs)').all().map(column => String(column.name))
 if (!runColumns.includes('attempts')) db.exec('ALTER TABLE ticket_runs ADD COLUMN attempts TEXT')
 if (!runColumns.includes('solved_step')) db.exec('ALTER TABLE ticket_runs ADD COLUMN solved_step INTEGER')
+if (!runColumns.includes('pr_url')) db.exec('ALTER TABLE ticket_runs ADD COLUMN pr_url TEXT')
 
 export function project(id: string) {
   const row = db.prepare('SELECT * FROM projects WHERE id = ?').get(id)

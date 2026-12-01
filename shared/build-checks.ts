@@ -154,14 +154,20 @@ export async function precheck(workspace: string, written: PlannedFile[], planne
         fail("import '" + specifier + "' verwijst naar " + target + ', dat niet bestaat. Importeer alleen bestaande of geplande bestanden (' + (options || 'geen') + ') en definieer ontbrekende types in dit bestand. Gebruik een relatief pad vanaf dit bestand.')
       }
     }
-    for (const missing of await missingNamedImports(workspace, path, source)) fail(missing)
+    for (const missing of await missingNamedImports(workspace, path, source)) {
+      if (!missing.exporter) { fail(missing.message); continue }
+      // Het bestand dat zou moeten exporteren wordt hersteld, niet het bestand dat het importeert.
+      const owner = missing.exporter
+      const message = owner + ': moet ' + missing.names.join(', ') + ' exporteren met het woord export (' + path + " importeert dit). Voeg 'export' toe of definieer en exporteer deze namen."
+      if (!problems.some(problem => problem.path === owner && problem.message === message)) problems.push({ path: owner, message })
+    }
   }
   return problems
 }
 
 // Controleert of benoemde imports uit lokale .ts-bestanden daar ook echt geëxporteerd worden.
 export async function missingNamedImports(workspace: string, path: string, source: string) {
-  const messages: string[] = []
+  const messages: { message: string; exporter?: string; names: string[] }[] = []
   for (const match of source.matchAll(/\bimport\s+(?:type\s+)?(?:[\w$]+\s*,\s*)?\{([^}]*)\}\s*from\s*(['"])([^'"\n]+)\2/g)) {
     const target = localTarget(path, match[3]!)
     if (target === null) continue
@@ -169,21 +175,23 @@ export async function missingNamedImports(workspace: string, path: string, sourc
     const file = [base + '.ts', base + '/index.ts'].find(candidate => existsSync(join(workspace, candidate)))
     if (!file) continue
     if (file === path) {
-      messages.push("importeert zichzelf via '" + match[3] + "'. Definieer " + match[1]!.trim() + ' in dit bestand en importeer het niet.')
+      messages.push({ message: "importeert zichzelf via '" + match[3] + "'. Definieer " + match[1]!.trim() + ' in dit bestand en importeer het niet.', names: [] })
       continue
     }
     const text = await readFile(join(workspace, file), 'utf8')
     if (/\bexport\s*\*\s*from\b/.test(text)) continue
     const exported = new Set<string>()
     for (const found of text.matchAll(/\bexport\s+(?:declare\s+)?(?:async\s+)?(?:const|let|var|function\*?|class|type|interface|enum)\s+([A-Za-z_$][\w$]*)/g)) exported.add(found[1]!)
-    for (const found of text.matchAll(/\bexport\s*\{([^}]*)\}/g)) {
+    if (/\bexport\s+default\b/.test(text)) exported.add('default')
+    for (const found of text.matchAll(/\bexport\s*(?:type\s*)?\{([^}]*)\}/g)) {
       for (const part of found[1]!.split(',')) { const name = part.trim().split(/\s+as\s+/).pop()?.trim(); if (name) exported.add(name) }
     }
     const wanted = match[1]!.split(',').map(part => part.trim().replace(/^type\s+/, '').split(/\s+as\s+/)[0]!.trim()).filter(Boolean)
     const absent = wanted.filter(name => !exported.has(name))
-    if (absent.length) {
-      messages.push("'" + match[3] + "' exporteert " + absent.join(', ') + ' niet. Dit bestand exporteert: ' + ([...exported].join(', ') || 'niets') + '. Gebruik alleen die namen.')
-    }
+    if (!absent.length) continue
+    // Een bestand zonder enige export is het probleem van dat bestand zelf, niet van de importeur.
+    if (!exported.size) messages.push({ message: '', exporter: file, names: absent })
+    else messages.push({ message: "'" + match[3] + "' exporteert " + absent.join(', ') + ' niet. Dit bestand exporteert: ' + [...exported].join(', ') + '. Gebruik alleen die namen.', names: absent })
   }
   return messages
 }

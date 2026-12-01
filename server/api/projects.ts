@@ -72,6 +72,7 @@ export default defineEventHandler(async (event) => {
         }
       } else if (body.action === 'accept-ticket') {
         if (existing?.status !== 'review') fail(409, 'Dit ticket ligt nog niet ter review.')
+        if (existing.pr_url) fail(409, 'Merge de PR op GitHub. Night Shift ziet dat vanzelf.')
         db.prepare("UPDATE ticket_runs SET status = 'done' WHERE id = ?").run(existing.id)
         log(id, 'Ticket goedgekeurd: ' + latest.tickets[index].title)
       } else {

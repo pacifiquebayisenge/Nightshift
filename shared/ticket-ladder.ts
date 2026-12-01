@@ -44,5 +44,5 @@ export async function runTicketLadder(input: Omit<Ticket, 'step' | 'previous'>) 
     log: report,
   })
   const text = outcome.status === 'review' ? outcome.result : summarize(outcome.attempts) + '\n\n' + outcome.result
-  return { ...outcome, workspace: outcome.last?.workspace ?? workspace, result: text.slice(-8000) } satisfies Outcome & { workspace: string }
+  return { ...outcome, workspace: outcome.last?.workspace ?? workspace, pr: outcome.last?.pr ?? null, result: text.slice(-8000) } satisfies Outcome & { workspace: string; pr: string | null }
 }

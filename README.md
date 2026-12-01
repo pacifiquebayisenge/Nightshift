@@ -63,17 +63,22 @@ Vul bij het geplande ticketbord een vrije reponaam en beschrijving in en klik
 op **Maak repo en start bouw**. De worker gebruikt je aangemelde GitHub-account
 om een privé-repo te maken. De goedgekeurde productbrief staat in de README.
 
-De basis staat op `master`. Elk ticket krijgt een eigen branch. Qwen schrijft
-eerst de Nuxt-implementatie in TypeScript en Night Shift controleert de build.
-Daarna schrijft Qwen apart de Vitest-tests in `tests/**/*.test.ts`. Na een
-geslaagde Vitest-run pusht Night Shift de branch en integreert hij die in
-`nightshift/integration`. Bij een fout pauzeert de wachtrij. Als alle tickets
-zijn geïntegreerd, verschijnt een draft PR naar `master` op het ticketbord.
+De basis staat op `master`. Elk ticket krijgt een eigen branch `nightshift/ticket-N`,
+gemaakt vanaf de laatste `master`. Qwen schrijft eerst de Nuxt-implementatie in
+TypeScript en Night Shift controleert de build. Daarna schrijft Qwen apart de
+Vitest-tests in `tests/**/*.test.ts`. Na een geslaagde Vitest-run pusht Night
+Shift de branch en opent hij een pull request naar `master`. Het ticket staat
+dan in Review en de worker wacht.
 
-Haal de integratiebranch op om vóór de merge te testen:
+Merge de PR op GitHub. Binnen ongeveer 20 seconden ziet de worker de merge,
+haalt hij de nieuwe `master` op en maakt hij de branch voor het volgende ticket
+vanaf daar. Als een ticket mislukt, pauzeert de wachtrij. Een PR die je sluit
+zonder merge zet het ticket op "heeft een mens nodig".
+
+Test een ticket vóór de merge door zijn branch op te halen:
 
 ```sh
-git clone --branch nightshift/integration https://github.com/<owner>/<repo>.git
+git clone --branch nightshift/ticket-1 https://github.com/<owner>/<repo>.git
 cd <repo>
 corepack enable
 pnpm install

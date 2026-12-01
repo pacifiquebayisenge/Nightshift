@@ -14,7 +14,9 @@ export async function executeTicket() {
   const run = transaction(() => {
     const row = db.prepare(`SELECT r.id, r.build_id, r.ticket_index, r.workspace, r.result, b.project_id, b.brief, b.tickets
       FROM ticket_runs r JOIN builds b ON b.id = r.build_id
-      WHERE r.status = 'queued' OR r.status = 'running' ORDER BY r.status = 'running' DESC, b.rowid, r.ticket_index LIMIT 1`).get()
+      WHERE (r.status = 'running' OR (r.status = 'queued' AND NOT EXISTS (
+        SELECT 1 FROM ticket_runs p WHERE p.build_id = r.build_id AND p.status = 'review' AND p.pr_url IS NOT NULL)))
+      ORDER BY r.status = 'running' DESC, b.rowid, r.ticket_index LIMIT 1`).get()
     if (row) db.prepare("UPDATE ticket_runs SET status = 'running' WHERE id = ?").run(row.id)
     return row
   })
@@ -28,6 +30,7 @@ export async function executeTicket() {
   let status = 'failed'
   let attempts: unknown[] = []
   let solvedStep: number | null = null
+  let prUrl: string | null = null
   let result = 'Onbekende fout.'
   report('Ticket opgepakt.')
   try {
@@ -42,6 +45,7 @@ export async function executeTicket() {
       status = delivery.status
       attempts = delivery.attempts
       solvedStep = delivery.solvedStep
+      prUrl = delivery.pr
     } else {
       const root = resolve('.night-shift', 'workspaces')
       workspace = join(root, String(run.build_id), 'ticket-' + (index + 1))
@@ -108,12 +112,12 @@ export async function executeTicket() {
   }
 
   transaction(() => {
-    db.prepare('UPDATE ticket_runs SET status = ?, workspace = ?, result = ?, attempts = ?, solved_step = ? WHERE id = ?')
-      .run(status, workspace, result, attempts.length ? JSON.stringify(attempts) : null, solvedStep, id)
-    // Een ticket dat een mens nodig heeft houdt de nacht niet tegen. Bij een infrastructuurfout wacht de rest ook op die oplossing.
-    if (status === 'failed' || status === 'blocked-infra') {
+    db.prepare('UPDATE ticket_runs SET status = ?, workspace = ?, result = ?, attempts = ?, solved_step = ?, pr_url = ? WHERE id = ?')
+      .run(status, workspace, result, attempts.length ? JSON.stringify(attempts) : null, solvedStep, status === 'review' ? prUrl : null, id)
+    // Elk ticket bouwt voort op het vorige. Na een mislukt ticket heeft doorgaan geen zin, dus de wachtrij pauzeert.
+    if (status === 'failed' || status === 'blocked-infra' || status === 'needs-human') {
       const paused = db.prepare("DELETE FROM ticket_runs WHERE build_id = ? AND status = 'queued'").run(run.build_id)
-      if (paused.changes) log(projectId, 'Wachtrij gepauzeerd na een fout. Openstaande tickets kunnen opnieuw worden gestart.')
+      if (paused.changes) log(projectId, 'Wachtrij gepauzeerd na een fout. Start het mislukte ticket opnieuw wanneer het is opgelost.')
     }
     const steps = (attempts as { step: number; model: string }[])
     const solvedBy = solvedStep ? steps.find(attempt => attempt.step === solvedStep) : undefined

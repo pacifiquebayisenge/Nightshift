@@ -6,6 +6,7 @@ import { db, log, transaction } from './shared/db.ts'
 import { ask, unloadCurrent } from './shared/model.ts'
 import { gpuLimit, installGpuSafety } from './shared/gpu-limit.ts'
 import { loadConfig } from './shared/config.ts'
+import { syncPullRequests } from './shared/pr-gate.ts'
 
 const ticketSchema = {
   type: 'array', minItems: 1, maxItems: 30,
@@ -68,16 +69,23 @@ console.log('Ollama: ' + (process.env.OLLAMA_URL ?? 'http://127.0.0.1:11434') + 
 console.log('GPU-limiet: ' + (gpuLimit.active ? 'actief (max ' + config.gpuLimit.limitMb + ' MB, wordt altijd teruggezet)' : 'uit') + ' · Stop met Ctrl+C.')
 let idleSince = Date.now()
 let lastIdleNotice = 0
+let lastPrCheck = 0
+let waitingOn: { ticket: number; url: string }[] = []
 
 while (!stopping) {
   // A queued brief stays queued until the result is saved. An interrupted request can be repeated.
+  // Een ticket in Review wacht op de merge van zijn PR in master. Pas daarna start het volgende ticket.
+  if (Date.now() - lastPrCheck >= 20_000) { lastPrCheck = Date.now(); waitingOn = await syncPullRequests() }
   const build = db.prepare("SELECT id, project_id, brief FROM builds WHERE status = 'queued' ORDER BY rowid LIMIT 1").get()
   if (build) await plan({ id: String(build.id), project_id: String(build.project_id), brief: String(build.brief) })
   else if (await executeTicket()) idleSince = Date.now()
   else {
     // Zonder werk meldt de worker elke minuut dat hij nog wacht.
     if (Date.now() - lastIdleNotice >= 60_000) {
-      console.log('[' + new Date().toISOString() + '] Wacht op werk: geen goedgekeurde brief of ticket in de wachtrij (al ' + Math.round((Date.now() - idleSince) / 1000) + ' s).')
+      const since = Math.round((Date.now() - idleSince) / 1000)
+      console.log('[' + new Date().toISOString() + '] ' + (waitingOn.length
+        ? 'Wacht op merge in master: ' + waitingOn.map(entry => 'ticket ' + entry.ticket + ' ' + entry.url).join(', ') + ' (al ' + since + ' s). Daarna start het volgende ticket.'
+        : 'Wacht op werk: geen goedgekeurde brief of ticket in de wachtrij (al ' + since + ' s).'))
       lastIdleNotice = Date.now()
     }
     await delay(1000)

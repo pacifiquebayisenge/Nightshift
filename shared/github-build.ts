@@ -70,7 +70,8 @@ export async function buildOnGitHub(input: {
   const origin = await git('remote', 'get-url', 'origin').then(r => r.stdout.trim(), () => '')
   if (!origin) await git('remote', 'add', 'origin', url + '.git')
   else if (origin !== url + '.git') throw new Error('De GitHub-origin wijkt af van de gekozen repo.')
-  const push = (...refs: string[]) => git('-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential', 'push', 'origin', ...refs)
+  const network = (...args: string[]) => git('-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential', ...args)
+  const push = (...refs: string[]) => network('push', 'origin', ...refs)
   if (!await git('rev-parse', '--verify', 'master').then(() => true, () => false)) {
     await writeFile(join(workspace, 'package.json'), dependencies + '\n')
     await writeFile(join(workspace, 'nuxt.config.ts'), "export default defineNuxtConfig({\n  devServer: { host: 'localhost', port: 3000 },\n})\n")
@@ -79,19 +80,27 @@ export async function buildOnGitHub(input: {
     await mkdir(join(workspace, 'app'), { recursive: true })
     await mkdir(join(workspace, 'app/pages'), { recursive: true })
     await writeFile(join(workspace, 'app/app.vue'), '<template>\n  <NuxtPage />\n</template>\n')
-    await writeFile(join(workspace, 'app/pages/index.vue'), '<template><main>Project in opbouw</main></template>\n')
+    await writeFile(join(workspace, 'app/pages/index.vue'), placeholderPage)
     await git('add', '--', 'package.json', 'nuxt.config.ts', '.gitignore', 'README.md', 'app/app.vue', 'app/pages/index.vue')
     await git('-c', 'user.name=Night Shift', '-c', 'user.email=nightshift@users.noreply.github.com', 'commit', '-m', 'Initialize Nuxt project')
   }
-  await push('master')
-  const integration = 'nightshift/integration'
-  if (!await git('show-ref', '--verify', 'refs/heads/' + integration).then(() => true, () => false)) await git('branch', integration, 'master')
   const branch = 'nightshift/ticket-' + (ticketIndex + 1)
-  await git('checkout', integration)
-  // Reuse the same checkout and branch after a retry.
+  // Elke ticketbranch vertrekt vanaf de laatste master. Gemerge PR's van eerdere tickets zitten daar al in.
   const branchExists = await git('show-ref', '--verify', 'refs/heads/' + branch).then(() => true, () => false)
-  if (previous && branchExists) await git('checkout', branch)
-  else await git('checkout', '-B', branch, integration)
+  if (previous && branchExists) await git('checkout', '-f', branch)
+  else {
+    await git('checkout', '-f', 'master')
+    const remoteMaster = await git('ls-remote', '--exit-code', '--heads', 'origin', 'master').then(() => true, () => false)
+    if (remoteMaster) {
+      report('Laatste master van GitHub ophalen.')
+      await network('fetch', 'origin', 'master')
+      if (!await git('merge', '--ff-only', 'FETCH_HEAD').then(() => true, () => false)) {
+        report('Lokale master wijkt af van GitHub. Night Shift neemt de master van GitHub over.')
+        await git('reset', '--hard', 'FETCH_HEAD')
+      }
+    } else await push('master')
+    await git('checkout', '-f', '-B', branch, 'master')
+  }
   const ticket = tickets[ticketIndex]!
   await writeFile(join(workspace, 'package.json'), dependencies + '\n')
   await migrateReadmeToPnpm(workspace)
@@ -244,23 +253,22 @@ export async function buildOnGitHub(input: {
   if (!changed) throw new ModelFailure('Dit ticket leverde geen codewijziging op.')
   await git('-c', 'user.name=Night Shift', '-c', 'user.email=nightshift@users.noreply.github.com', 'commit', '-m', 'Ticket ' + (ticketIndex + 1) + ': ' + ticket.title)
   report('Ticketbranch pushen: ' + branch)
-  await push(branch)
-  await git('checkout', integration)
-  report('Ticket integreren in ' + integration + '.')
-  await git('merge', '--ff-only', branch)
-  await push(integration)
-  const completed = Number(db.prepare("SELECT count(*) AS total FROM ticket_runs WHERE build_id = ? AND status IN ('review', 'done')").get(buildId)?.total)
-  if (completed + 1 === tickets.length) {
-    const old = await gh('pr', 'list', '--repo', repo, '--head', integration, '--base', 'master', '--json', 'url', '--jq', '.[0].url // empty')
-    const pr = old.stdout.trim() || (await gh('pr', 'create', '--repo', repo, '--head', integration, '--base', 'master',
-      '--draft', '--title', 'Night Shift: eerste werkende versie', '--body', 'Tickets zijn geïntegreerd. Bekijk de README om de Nuxt-app lokaal te starten en te testen.')).stdout.trim()
-    db.prepare('UPDATE github_builds SET pr = ? WHERE build_id = ?').run(pr, buildId)
-    verified.push('Draft PR: ' + pr)
-  }
-  return { workspace, result: verified.join('\n\n').slice(-8000) + '\nBranch: ' + url + '/tree/' + branch }
+  await push('--force', branch)
+  await git('checkout', '-f', 'master')
+  report('Pull request naar master maken.')
+  const open = await gh('pr', 'list', '--repo', repo, '--head', branch, '--base', 'master', '--state', 'open', '--json', 'url', '--jq', '.[0].url // empty')
+  const body = 'Night Shift bouwde dit ticket.\n\n## Acceptatiecriteria\n' + ticket.criteria.map(criterion => '- ' + criterion).join('\n')
+    + '\n\nMerge deze PR in master. Night Shift start daarna automatisch het volgende ticket vanaf de nieuwe master.'
+  const pr = open.stdout.trim() || (await gh('pr', 'create', '--repo', repo, '--head', branch, '--base', 'master',
+    '--title', 'Ticket ' + (ticketIndex + 1) + ': ' + ticket.title, '--body', body)).stdout.trim().split('\n').pop()!
+  db.prepare('UPDATE github_builds SET pr = ? WHERE build_id = ?').run(pr, buildId)
+  verified.push('Pull request: ' + pr)
+  return { workspace, pr, result: verified.join('\n\n').slice(-8000) + '\nBranch: ' + url + '/tree/' + branch }
 }
 
 // Controleert de bestaande code voordat een ticket begint en past aan waar de regels dat vragen.
+const placeholderPage = '<template>\n  <main>Project in opbouw</main>\n</template>\n'
+
 export async function reviewExisting(workspace: string, ticketName: string, options: Parameters<typeof ask>[3], report: (message: string) => void, commit: () => Promise<boolean>, restore: () => Promise<void>) {
   const paths = await sourcePaths(workspace)
   if (!paths.length) return
@@ -279,6 +287,15 @@ export async function reviewExisting(workspace: string, ticketName: string, opti
       await mkdir(join(workspace, 'app/pages'), { recursive: true })
       if (!existsSync(join(workspace, 'app/pages/index.vue'))) await writeFile(join(workspace, 'app/pages/index.vue'), source)
       await writeFile(appPath, '<template>\n  <NuxtPage />\n</template>\n')
+    }
+  }
+  // De startpagina van de scaffold is een placeholder. Die herstellen we zonder model, zodat de review geen tijd verspilt.
+  const placeholderPath = join(workspace, 'app/pages/index.vue')
+  if (existsSync(placeholderPath)) {
+    const source = await readFile(placeholderPath, 'utf8')
+    if (/Project in opbouw/.test(source) && source.length < 800 && source !== placeholderPage) {
+      await writeFile(placeholderPath, placeholderPage)
+      report('Controle bestaande code · placeholderpagina hersteld.')
     }
   }
   const splitDone = new Set<string>()

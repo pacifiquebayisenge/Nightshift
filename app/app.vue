@@ -16,7 +16,7 @@ type Project = ProjectSummary & {
     brief: string
     error: string | null
     github: { name: string; repo: string | null; pr: string | null } | null
-    runs: { ticket_index: number; status: string; workspace: string | null; result: string | null; attempts: string | null; solved_step: number | null }[]
+    runs: { ticket_index: number; status: string; workspace: string | null; result: string | null; attempts: string | null; solved_step: number | null; pr_url: string | null }[]
     tickets: { title: string; criteria: string[] }[]
   }
 }
@@ -301,7 +301,7 @@ onUnmounted(() => clearInterval(poll))
             </form>
             <p v-if="selected.build.github?.repo" class="action-row">
               <a class="link" :href="'https://github.com/' + selected.build.github.repo" target="_blank" rel="noopener">GitHub-repo</a>
-              <a v-if="selected.build.github.pr" class="link" :href="selected.build.github.pr" target="_blank" rel="noopener">Draft PR bekijken</a>
+              <a v-if="selected.build.github.pr" class="link" :href="selected.build.github.pr" target="_blank" rel="noopener">Laatste PR bekijken</a>
             </p>
             <form v-if="ticketEdit" class="card surface ticket-editor" @submit.prevent="saveTicket">
               <h3>Ticket aanpassen</h3>
@@ -329,6 +329,7 @@ onUnmounted(() => clearInterval(poll))
                   <p v-else-if="ticket.run?.status === 'failed'" class="ticket-activity" role="status">Uitvoering mislukt</p>
                   <p v-else-if="ticket.run?.status === 'needs-human'" class="ticket-activity" role="status">Heeft een mens nodig · {{ ladderNote(ticket.run) }}</p>
                   <p v-else-if="ticket.run?.status === 'blocked-infra'" class="ticket-activity" role="status">Geblokkeerd door infrastructuur (Ollama, Docker of Git)</p>
+                  <p v-else-if="ticket.run?.status === 'review' && ticket.run.pr_url" class="ticket-activity" role="status">Wacht op merge van de PR in master</p>
                   <p v-else-if="ticket.run?.solved_step" class="ticket-activity" role="status">{{ ladderNote(ticket.run) }}</p>
                   <details>
                     <summary>{{ ticket.title }}</summary>
@@ -342,7 +343,8 @@ onUnmounted(() => clearInterval(poll))
                     </button>
                     <button v-if="!activeTicket" class="btn btn-sm tactile subtle" :disabled="busy || !!ticketEdit"
                       @click="ticketEdit = { index: ticket.index, title: ticket.title, criteria: ticket.criteria.join('\n') }">Aanpassen</button>
-                    <button v-if="ticket.run?.status === 'review'" class="btn btn-sm tactile mint" :disabled="busy || activeTicket || !!ticketEdit"
+                    <a v-if="ticket.run?.pr_url" class="link" :href="ticket.run.pr_url" target="_blank" rel="noopener">PR bekijken en mergen</a>
+                    <button v-if="ticket.run?.status === 'review' && !ticket.run.pr_url" class="btn btn-sm tactile mint" :disabled="busy || activeTicket || !!ticketEdit"
                       @click="ticketAction('accept-ticket', ticket.index)">Goedkeuren</button>
                   </details>
                   </div>
