@@ -380,3 +380,16 @@ describe('existingCodeForSpec', () => {
     expect(text).not.toContain('old.test')
   })
 })
+
+describe('fixAliasImports', () => {
+  it('zet Nuxt-aliassen om naar relatieve paden', async () => {
+    const { fixAliasImports } = await import('../shared/build-checks.ts')
+    const known = new Set(['app/components/ExpiredWarning.vue', 'app/stores/todo.ts', 'lib/storage.ts'])
+    const source = "import X from '~/app/components/ExpiredWarning.vue'\nimport { useTodoStore } from '~/stores/todo'\nimport { readTasks } from '~~/lib/storage'\nimport Y from '~/niet/bestaand'\n"
+    const out = fixAliasImports('tests/ticket-3.test.ts', source, known)
+    expect(out).toContain("'../app/components/ExpiredWarning.vue'")
+    expect(out).toContain("'../app/stores/todo'")
+    expect(out).toContain("'../lib/storage'")
+    expect(out).toContain("'~/niet/bestaand'")
+  })
+})

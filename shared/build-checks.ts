@@ -394,3 +394,14 @@ export async function fixTypeImports(workspace: string, output: string) {
   }
   return [...new Set(changed)]
 }
+
+// Nuxt-aliassen (~/, @/, ~~/, @@/) werken niet in Vitest en een klein model gebruikt ze vaak verkeerd (~/app/...). Zet ze om naar een relatief pad.
+export function fixAliasImports(path: string, source: string, known: Set<string>) {
+  return source.replace(/(from\s+|import\s*\(\s*|vi\.mock\(\s*)(['"])(?:~~|@@|~|@)\/([^'"]+)\2/g, (match: string, head: string, quote: string, rest: string) => {
+    const candidates = [rest, 'app/' + rest]
+    const target = candidates.find(candidate => importExists(known, candidate.replace(/\.m?js$/, '')) || importExists(known, candidate))
+    if (!target) return match
+    const relativePath = relative(dirname(path), target)
+    return head + quote + (relativePath.startsWith('.') ? relativePath : './' + relativePath) + quote
+  })
+}

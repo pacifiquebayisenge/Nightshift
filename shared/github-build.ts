@@ -14,7 +14,7 @@ import { normalizePath, normalizeTicket } from './ticket-quality.ts'
 import { allowed, availablePackages, rootFiles, sourceDirectories, dependencies, tsconfigJson, implementationPrompt, maxFileChars, pnpmVersion, startInstructions, testPrompt, vitestConfig, type PlannedFile } from './build-config.ts'
 import {
   assertionSources, cleanDiagnostics, cleanGenerated, cleanOutput, errorSignature, feedbackFor, filesAt, fixRootLibImports, fixTypeImports,
-  exportContract, precheck, pureTypeScript, repairTargets, sourcePaths,
+  exportContract, fixAliasImports, precheck, pureTypeScript, repairTargets, sourcePaths,
   stripSelfImports,
 } from './build-checks.ts'
 
@@ -178,6 +178,7 @@ export async function buildOnGitHub(input: {
   // Test eerst: het model schrijft uit het ticket een korte test, nog zonder implementatie. Die test is daarna de specificatie voor de code.
   const testTarget = files.find(file => file.path.startsWith('tests/'))
   let specTest = ''
+  let fallbackSpec = ''
   if (testTarget) {
     report('Schrijft eerst de testspecificatie ' + testTarget.path + ' uit het ticket.')
     let hint = ''
@@ -195,11 +196,13 @@ export async function buildOnGitHub(input: {
       if (cleaned.trim().length < 20) { hint = ' Het vorige antwoord was leeg.'; report('Testspecificatie leeg na opschonen.'); continue }
       const destination = join(workspace, testTarget.path)
       await mkdir(resolve(destination, '..'), { recursive: true })
-      await writeFile(destination, stripSelfImports(testTarget.path, cleaned))
+      const knownPaths = new Set([...await sourcePaths(workspace), ...files.map(file => file.path)])
+      await writeFile(destination, fixAliasImports(testTarget.path, stripSelfImports(testTarget.path, cleaned), knownPaths))
       const problems = await precheck(workspace, [testTarget], files)
       await rm(destination, { force: true })
       if (problems.length) { hint = ' Los dit op: ' + problems.map(problem => problem.message).join(' ').slice(0, 600); report('Testspecificatie afgewezen · ' + JSON.stringify(problems.map(problem => problem.message).join(' ').slice(0, 400))); continue }
-      const candidate = stripSelfImports(testTarget.path, cleaned)
+      const candidate = fixAliasImports(testTarget.path, stripSelfImports(testTarget.path, cleaned), knownPaths)
+      if (!fallbackSpec) fallbackSpec = candidate
       // Dekt de test elk criterium van het ticket? Een criterium zonder test wordt nooit gecontroleerd.
       const coverage = await ask(
         'Je controleert of een test alle acceptatiecriteria van een ticket dekt. Geef in uncovered de criteria (in de woorden van het ticket) waarvoor geen enkele test een concrete controle bevat. Een criterium is gedekt als een test het gedrag aanroept en het resultaat controleert. Geef een lege lijst als alles gedekt is.',
@@ -216,6 +219,8 @@ export async function buildOnGitHub(input: {
       if (uncovered.length) report('Testspecificatie mist nog criteria (doorgaan): ' + JSON.stringify(uncovered).slice(0, 300))
       specTest = candidate
     }
+    // Een eerdere, geldige maar onvolledige versie is beter dan geen specificatie.
+    if (!specTest && fallbackSpec) { specTest = fallbackSpec; report('Eerste geldige testspecificatie gebruikt.') }
     report(specTest ? 'Testspecificatie klaar (' + specTest.length + ' tekens).' : 'Geen bruikbare testspecificatie. De code wordt zonder specificatie geschreven.')
   }
   try {
@@ -279,6 +284,7 @@ export async function buildOnGitHub(input: {
             'Imports en exports (gebruik exact deze importpaden en namen, verzin niets anders):\n' + await exportContract(workspace, file.path, files),
             'Foutuitvoer:\n' + feedbackFor(file.path, feedback).slice(0, 1800),
             ...(previous && diffFor(previous.diff, file.path) ? ['Vorige poging voor ' + file.path + ' (diff, alleen ter informatie):\n' + diffFor(previous.diff, file.path).slice(0, Math.min(6000, Math.floor(contextTokens * 0.5)))] : []),
+            ...(!file.path.startsWith('tests/') ? [await existingCodeForSpec(workspace, files)].filter(Boolean) : []),
             ...(specTest && !file.path.startsWith('tests/') ? ['Test die deze code moet laten slagen (specificatie, niet wijzigen). Geef exact dit gedrag terug, ook bij lege of ongeldige invoer:\n' + specTest.slice(0, 4000)] : []),
             context,
           ].join('\n\n'), undefined, modelOptions,
@@ -296,7 +302,7 @@ export async function buildOnGitHub(input: {
         }
         const destination = join(workspace, file.path)
         await mkdir(resolve(destination, '..'), { recursive: true })
-        const withoutSelf = stripSelfImports(file.path, output)
+        const withoutSelf = fixAliasImports(file.path, stripSelfImports(file.path, output), new Set([...await sourcePaths(workspace), ...files.map(entry => entry.path)]))
         if (withoutSelf !== output) report(file.path + ' · import van het bestand zelf verwijderd.')
         await writeFile(destination, withoutSelf)
         report(file.path + ' geschreven (' + output.length + ' tekens).')
