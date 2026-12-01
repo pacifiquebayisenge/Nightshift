@@ -5,6 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { db, log, transaction } from './shared/db.ts'
 import { ask, unloadCurrent } from './shared/model.ts'
 import { gpuLimit, installGpuSafety } from './shared/gpu-limit.ts'
+import { loadConfig } from './shared/config.ts'
 
 const ticketSchema = {
   type: 'array', minItems: 1, maxItems: 30,
@@ -61,11 +62,24 @@ installGpuSafety(gpuLimit, process, undefined, unloadCurrent)
 let stopping = false
 process.on('SIGINT', () => { stopping = true })
 process.on('SIGTERM', () => { stopping = true })
+const config = loadConfig()
 console.log('Night Shift luistert naar goedgekeurde bouwopdrachten.')
+console.log('Ollama: ' + (process.env.OLLAMA_URL ?? 'http://127.0.0.1:11434') + ' · modelladder: ' + config.ladder.steps.map(step => step.model + '@' + step.contextTokens + (step.raisedGpuLimit ? '+GPU' : '')).join(' → '))
+console.log('GPU-limiet: ' + (gpuLimit.active ? 'actief (max ' + config.gpuLimit.limitMb + ' MB, wordt altijd teruggezet)' : 'uit') + ' · Stop met Ctrl+C.')
+let idleSince = Date.now()
+let lastIdleNotice = 0
 
 while (!stopping) {
   // A queued brief stays queued until the result is saved. An interrupted request can be repeated.
   const build = db.prepare("SELECT id, project_id, brief FROM builds WHERE status = 'queued' ORDER BY rowid LIMIT 1").get()
   if (build) await plan({ id: String(build.id), project_id: String(build.project_id), brief: String(build.brief) })
-  else if (!await executeTicket()) await delay(1000)
+  else if (await executeTicket()) idleSince = Date.now()
+  else {
+    // Zonder werk meldt de worker elke minuut dat hij nog wacht.
+    if (Date.now() - lastIdleNotice >= 60_000) {
+      console.log('[' + new Date().toISOString() + '] Wacht op werk: geen goedgekeurde brief of ticket in de wachtrij (al ' + Math.round((Date.now() - idleSince) / 1000) + ' s).')
+      lastIdleNotice = Date.now()
+    }
+    await delay(1000)
+  }
 }

@@ -15,6 +15,7 @@ let loaded: { model: string; context: number } | null = null
 
 // Laat Ollama het model uit het geheugen halen (keep_alive 0). Fouten zijn niet erg: het model kan al weg zijn.
 export async function unloadModel(model: string) {
+  activity('Ollama', 'worker', 'Model ' + model + ' uit het geheugen halen.')
   await fetch(new URL('/api/generate', ollamaUrl()), {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ model, keep_alive: 0 }), signal: AbortSignal.timeout(30_000),

@@ -6,7 +6,7 @@ import { dirname, join, relative, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { ask, contextTokens as defaultContext, unloadCurrent } from './model.ts'
 import { ModelFailure } from './failures.ts'
-import { activity } from './activity.ts'
+import { activity, withHeartbeat } from './activity.ts'
 import { db } from './db.ts'
 import { allowed, availablePackages, dependencies, tsconfigJson, image, implementationPrompt, maxFileChars, pnpmVersion, startInstructions, testPrompt, vitestConfig, type PlannedFile } from './build-config.ts'
 import {
@@ -19,6 +19,9 @@ export { cleanGenerated, errorSignature, feedbackFor, filesAt, fixRootLibImports
 
 const exec = promisify(execFile)
 
+// De huidige melder van het lopende ticket. De worker voert één ticket tegelijk uit.
+let say: (message: string) => void = message => console.log(message)
+
 export async function buildOnGitHub(input: {
   buildId: string; projectId: string; ticketIndex: number; brief: string; tickets: { title: string; criteria: string[] }[]
   target: { name: string; description: string; repo: string | null }
@@ -30,9 +33,16 @@ export async function buildOnGitHub(input: {
   const contextTokens = input.step?.contextTokens ?? defaultContext
   const workspace = resolve('.night-shift', 'github', buildId)
   const trace = { agent: 'Developer', projectId }
+  const report = (message: string) => activity(trace.agent, projectId, 'Ticket ' + (ticketIndex + 1) + '/' + tickets.length + ' · ' + message)
+  say = report
   await mkdir(workspace, { recursive: true })
-  const command = (bin: string, args: string[], timeout = 60_000) =>
-    exec(bin, args, { cwd: workspace, timeout, maxBuffer: 512_000 })
+  // Git- en gh-opdrachten die tijd kosten melden zichzelf. Kleine leesopdrachten blijven stil.
+  const command = (bin: string, args: string[], timeout = 60_000) => {
+    const run = () => exec(bin, args, { cwd: workspace, timeout, maxBuffer: 512_000 })
+    const options = bin === 'git' ? args.filter((_, index) => args[index] !== '-c' && args[index - 1] !== '-c') : args
+    if (bin === 'git' && ['rev-parse', 'show-ref', 'remote', 'symbolic-ref', 'diff', 'add', 'reset', 'config'].includes(options[0] ?? '')) return run()
+    return withHeartbeat('Opdracht: ' + [bin, ...options].join(' ').slice(0, 90), message => say(message), run, 5000)
+  }
   const git = (...args: string[]) => command('git', ['-c', 'core.hooksPath=/dev/null', ...args])
   const gh = (...args: string[]) => command('gh', args)
   const owner = (await gh('api', 'user', '--jq', '.login')).stdout.trim()
@@ -79,7 +89,6 @@ export async function buildOnGitHub(input: {
   await migrateReadmeToPnpm(workspace)
   await writeFile(join(workspace, 'vitest.config.ts'), vitestConfig)
   await writeFile(join(workspace, 'tsconfig.json'), tsconfigJson)
-  const report = (message: string) => activity(trace.agent, projectId, 'Ticket ' + (ticketIndex + 1) + '/' + tickets.length + ' · ' + message)
   // Het antwoord deelt het contextvenster met de prompt. Begrens het zodat een lus niet tot de timeout doorgaat.
   const modelOptions = { trace, think: false, contextTokens, maxTokens: Math.floor(contextTokens / 2), ...(input.step ? { model: input.step.model } : {}) }
   report('Model ' + (input.step?.model ?? 'standaard') + ' · Ollama-context ingesteld op ' + contextTokens + ' tokens.')
@@ -168,6 +177,7 @@ export async function buildOnGitHub(input: {
         const destination = join(workspace, file.path)
         await mkdir(resolve(destination, '..'), { recursive: true })
         await writeFile(destination, output)
+        report(file.path + ' geschreven (' + output.length + ' tekens).')
       }
       await fixRootLibImports(workspace, pending, report)
       // Snelle controle vóór Docker: kapotte bestanden en ontbrekende imports kosten hier geen buildtijd.
@@ -351,6 +361,7 @@ async function sourceContext(workspace: string, target: string, plan: PlannedFil
 
 async function verify(workspace: string, phase: 'implementation' | 'tests') {
   // Docker deelt het werkgeheugen met het model. Maak het model eerst vrij.
+  say('Model uit het geheugen halen vóór Docker.')
   await unloadCurrent()
   const available = await exec('docker', ['image', 'inspect', image], { timeout: 15_000 }).then(() => true, () => false)
   if (!available) {
@@ -359,10 +370,12 @@ async function verify(workspace: string, phase: 'implementation' | 'tests') {
     const directory = resolve('.night-shift', 'docker-nuxt')
     await mkdir(directory, { recursive: true })
     await writeFile(join(directory, 'Dockerfile'), dockerfile)
-    await exec('docker', ['build', '-t', image, directory], { timeout: 600_000, maxBuffer: 512_000 })
+    await withHeartbeat('Docker-image ' + image + ' bouwen (eerste keer of na een pakketwijziging, kan enkele minuten duren)', say, () =>
+      exec('docker', ['build', '-t', image, directory], { timeout: 600_000, maxBuffer: 512_000 }))
   }
   const container = 'nightshift-check-' + randomUUID()
-  const { stdout } = await exec('docker', [
+  const checkLabel = phase === 'implementation' ? 'Typecheck en Nuxt-build in Docker' : 'Vitest in Docker'
+  const { stdout } = await withHeartbeat(checkLabel, say, () => exec('docker', [
     'run', '--rm', '--name', container, '--network', 'none', '-e', 'NO_COLOR=1', '--cap-drop', 'ALL',
     '--security-opt', 'no-new-privileges', '--pids-limit', '128', '--memory', '2048m', '--cpus', '2',
     '--mount', 'type=bind,src=' + workspace + ',dst=/source,readonly', image,
@@ -373,7 +386,7 @@ async function verify(workspace: string, phase: 'implementation' | 'tests') {
       await exec('docker', ['rm', '-f', container], { timeout: 10_000 }).catch(() => {})
     }
     throw failure
-  })
+  }), 1000)
   return stdout
 }
 

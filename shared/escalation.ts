@@ -65,7 +65,7 @@ export async function runLadder<T extends { result: string }>(deps: EscalationDe
             return { status: 'blocked-infra', solvedStep: null, result: message, attempts }
           }
           record(number, step, false, message, 'model')
-          deps.log('Stap ' + number + ' mislukte de checks.')
+          deps.log('Stap ' + number + ' mislukte de checks. ' + (number < deps.steps.length ? 'Escaleren naar stap ' + (number + 1) + '.' : 'Geen stappen meer.'))
           previous = { diff: await deps.diff().catch(() => ''), output: message }
         }
       }
@@ -90,6 +90,7 @@ async function attemptWithInfraRetry<T extends { result: string }>(
     note(failureMessage(error), 'infra')
     deps.log('Infrastructuurfout. Eén nieuwe poging na een pauze van ' + Math.round(deps.infraPauseMs / 1000) + ' s.')
     await deps.sleep(deps.infraPauseMs)
+    deps.log('Pauze voorbij. Nieuwe poging.')
     return await deps.attempt(input)
   }
 }

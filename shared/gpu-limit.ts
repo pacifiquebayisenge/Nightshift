@@ -1,5 +1,6 @@
 import { execFile, execFileSync } from 'node:child_process'
 import { promisify } from 'node:util'
+import { activity } from './activity.ts'
 import { loadConfig, maxGpuLimitMb } from './config.ts'
 
 const run = promisify(execFile)
@@ -108,4 +109,4 @@ export function installGpuSafety(gpu: GpuLimit, source: SignalSource = process, 
 }
 
 const config = loadConfig()
-export const gpuLimit = createGpuLimit({ ...config.gpuLimit, log: message => console.log('[GPU] ' + message) })
+export const gpuLimit = createGpuLimit({ ...config.gpuLimit, log: message => activity('GPU', 'worker', message) })
