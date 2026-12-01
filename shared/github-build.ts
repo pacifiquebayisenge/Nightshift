@@ -205,7 +205,8 @@ export async function buildOnGitHub(input: {
         // Beurtelings de test (1e en 3e poging) en de implementatie (2e poging) herstellen: een assertion kan aan beide kanten fout zijn.
         // Een resultaat van undefined of een ontbrekende functie wijst op de implementatie; begin daar.
         const implementationFirst = /(?:Received|expected)[:\s+]*undefined|is not a function/.test(feedback)
-        const repairTest = implementationFirst ? attempt % 2 === 0 : attempt % 2 === 1
+        // Poging 1 is het eerste schrijven; het eerste herstel is dus poging 2.
+        const repairTest = implementationFirst ? attempt % 2 === 1 : attempt % 2 === 0
         sidesTried.add(repairTest ? 'test' : 'implementation')
         const sources = await assertionSources(workspace, files, feedback)
         const testFiles = phaseFiles.filter(file => file.path.startsWith('tests/'))
