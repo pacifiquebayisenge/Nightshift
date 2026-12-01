@@ -448,7 +448,8 @@ export async function reviewExisting(workspace: string, ticketName: string, opti
   }
   const splitDone = new Set<string>()
   for (let round = 1; round <= 2; round++) {
-    const problems = await precheck(workspace, files, files)
+    // Bestaande tests zijn al gemerged en slaagden toen. Herschrijven kost tijd en gaf eerder een kapotte test (stijlregels gelden alleen voor nieuwe tests).
+    const problems = (await precheck(workspace, files, files)).filter(problem => !problem.path.startsWith('tests/'))
     if (!problems.length) break
     if (round === 1) report('Controle bestaande code · ' + new Set(problems.map(problem => problem.path)).size + ' bestand(en) voldoen niet aan de regels: ' + [...new Set(problems.map(problem => problem.path))].join(', '))
     let pending = filesAt(files, problems.map(problem => problem.path))
