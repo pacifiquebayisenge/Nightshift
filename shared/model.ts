@@ -29,7 +29,7 @@ export async function unloadCurrent() {
   if (loaded) await unloadModel(loaded.model)
 }
 
-export async function ask(role: string, context: unknown, format: object | undefined, options: { history?: ChatMessage[]; think?: boolean; model?: string; keepAlive?: number; contextTokens?: number; maxTokens?: number; trace?: { agent: string; projectId: string } } = {}): Promise<unknown> {
+export async function ask(role: string, context: unknown, format: object | undefined, options: { history?: ChatMessage[]; think?: boolean; timeoutMs?: number; model?: string; keepAlive?: number; contextTokens?: number; maxTokens?: number; trace?: { agent: string; projectId: string } } = {}): Promise<unknown> {
   const url = ollamaUrl()
   const model = options.model ?? process.env.OLLAMA_MODEL ?? 'qwen3.5:9b'
   const started = Date.now()
@@ -64,7 +64,7 @@ export async function ask(role: string, context: unknown, format: object | undef
           ...(options.history ?? []),
         ],
       }),
-      signal: AbortSignal.any([AbortSignal.timeout(300_000), abortSignal()]),
+      signal: AbortSignal.any([AbortSignal.timeout(options.timeoutMs ?? 300_000), abortSignal()]),
     })
     if (!response.ok) throw new InfraFailure('Ollama gaf HTTP ' + response.status + ' voor ' + model + (response.status === 404 ? ' (model niet gevonden?)' : '') + ': ' + (await response.text().catch(() => '')).slice(0, 300))
     const result = await response.json()

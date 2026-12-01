@@ -37,7 +37,8 @@ async function plan(build: { id: string; project_id: string; brief: string }) {
   activity(trace.agent, trace.projectId, 'Pakt goedgekeurde brief op voor ticketplanning.')
   try {
     if (!hasBriefBody(build.brief)) throw new Error('Deze productbrief heeft geen uitgewerkte inhoud. Heropen de brief en vul de eisen aan.')
-    const trace0 = { trace }
+    // Zonder denkproces en met een begrensd antwoord: een planning van twaalf tickets past ruim in 6000 tokens. Een lus kan niet eindeloos doorgaan.
+    const trace0 = { trace, think: false, maxTokens: 6000, timeoutMs: 600_000 }
     const draft: unknown = await ask(
       'Je bent de Project Manager van Night Shift. Zet de goedgekeurde brief om in concrete tickets, in uitvoeringsvolgorde. De tickets worden uitgevoerd door een klein taalmodel van 9 miljard parameters dat één bestand tegelijk schrijft en maar een klein contextvenster heeft. Alles wat het moet weten staat dus in het ticket. ' + pmRules,
       { brief: build.brief }, ticketSchema, trace0,
@@ -51,7 +52,7 @@ async function plan(build: { id: string; project_id: string; brief: string }) {
       activity(trace.agent, trace.projectId, 'Kritische controle ronde ' + round + ': ' + problems.length + ' punt(en) om te verbeteren.')
       const revised = await ask(
         'Je bent de kritische reviewer van de Project Manager. Verbeter de ticketlijst. Los elk gevonden probleem op: splits te grote tickets, corrigeer paden, maak criteria concreet en toetsbaar, en houd de volgorde zo dat een ticket alleen op eerdere tickets steunt. Behoud wat goed is en voeg niets toe dat niet in de brief staat. ' + pmRules,
-        { brief: build.brief, tickets: current, problemen: problems }, ticketSchema, { trace, think: false },
+        { brief: build.brief, tickets: current, problemen: problems }, ticketSchema, trace0,
       )
       // Een verbetering mag splitsen, maar nooit samenvoegen of eisen laten vallen.
       if (!isTicketList(revised) || revised.length < current.length) { activity(trace.agent, trace.projectId, 'Verbeterde lijst afgewezen (' + (isTicketList(revised) ? revised.length + ' in plaats van ' + current.length + ' tickets' : 'ongeldig') + ').'); continue }
