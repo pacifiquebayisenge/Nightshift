@@ -54,8 +54,11 @@ export async function buildOnGitHub(input: {
     }
   }
   const owner = (await gh('api', 'user', '--jq', '.login')).stdout.trim()
-  const repo = target.repo ?? owner + '/' + target.name
-  if (!target.repo) {
+  // `target` komt uit het begin van de run. Een eerdere poging van dit ticket kan de repo al gemaakt en opgeslagen hebben.
+  const stored = db.prepare('SELECT repo FROM github_builds WHERE build_id = ?').get(buildId)?.repo
+  const existing = typeof stored === 'string' && stored ? stored : target.repo
+  const repo = existing ?? owner + '/' + target.name
+  if (!existing) {
     // Never adopt a pre-existing repository after a name collision.
     await gh('repo', 'create', repo, '--private', '--description', target.description)
     db.prepare('UPDATE github_builds SET repo = ? WHERE build_id = ?').run(repo, buildId)
