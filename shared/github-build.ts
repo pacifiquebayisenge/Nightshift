@@ -8,7 +8,7 @@ import { ask, contextTokens as defaultContext, unloadCurrent } from './model.ts'
 import { ModelFailure } from './failures.ts'
 import { activity, withHeartbeat } from './activity.ts'
 import { db } from './db.ts'
-import { allowed, availablePackages, sourceDirectories, dependencies, tsconfigJson, image, implementationPrompt, maxFileChars, pnpmVersion, startInstructions, testPrompt, vitestConfig, type PlannedFile } from './build-config.ts'
+import { allowed, availablePackages, rootFiles, sourceDirectories, dependencies, tsconfigJson, image, implementationPrompt, maxFileChars, pnpmVersion, startInstructions, testPrompt, vitestConfig, type PlannedFile } from './build-config.ts'
 import {
   assertionSources, cleanDiagnostics, cleanGenerated, cleanOutput, errorSignature, feedbackFor, filesAt, fixRootLibImports,
   precheck, pureTypeScript, repairTargets, sourcePaths,
@@ -48,7 +48,7 @@ export async function buildOnGitHub(input: {
   // Zet app/, lib/ en tests/ terug naar de laatste commit. Elke map apart: git weigert alles als één pad niet bestaat.
   const resetSource = async () => {
     await git('reset', '-q').catch(() => undefined)
-    for (const directory of sourceDirectories) {
+    for (const directory of [...sourceDirectories, ...rootFiles]) {
       await exec('git', ['-C', workspace, 'checkout', '--', directory]).catch(() => undefined)
       await exec('git', ['-C', workspace, 'clean', '-fdq', '--', directory]).catch(() => undefined)
     }
@@ -475,14 +475,14 @@ async function planImplementation(
   } } }
   for (let attempt = 1; attempt <= 3; attempt++) {
     const answer = await ask(
-      'Plan alleen implementatiebestanden voor dit ticket in afhankelijkheidsvolgorde. Gebruik paden zoals lib/task.ts, app/components/TaskList.vue of app/pages/index.vue. Elk scherm is een pagina in app/pages (Nuxt file-based routing); app/app.vue blijft <NuxtPage /> en krijgt nooit paginainhoud. Maak kleine bestanden met één verantwoordelijkheid: maximaal 150 regels per bestand en liefst 2 tot 4 bestanden per ticket. Splits grotere onderdelen in meerdere bestanden (lib/, app/composables/, app/components/). Hergebruik bestaande paden. Geef elk bestand een doel en, indien van toepassing, de namen van publieke exports. Geef geen code of testbestanden.',
+      'Plan alleen implementatiebestanden voor dit ticket in afhankelijkheidsvolgorde. Je bouwt een volledige Nuxt 4-app. Gebruik paden zoals lib/task.ts, app/components/TaskList.vue, app/pages/index.vue, app/layouts/default.vue, app/middleware/auth.ts, app/plugins/x.ts, app/composables/useX.ts, app/stores/x.ts, app/assets/styles/main.scss, server/api/tasks.get.ts (API-routes), shared/types.ts (types voor app én server), public/logo.svg of nuxt.config.ts en app.config.ts voor instellingen. Elk scherm is een pagina in app/pages (Nuxt file-based routing); app/app.vue blijft <NuxtPage /> en krijgt nooit paginainhoud. Maak kleine bestanden met één verantwoordelijkheid: maximaal 150 regels per bestand en liefst 2 tot 4 bestanden per ticket. Splits grotere onderdelen in meerdere bestanden (lib/, app/composables/, app/components/). Hergebruik bestaande paden. Geef elk bestand een doel en, indien van toepassing, de namen van publieke exports. Geef geen code of testbestanden.',
       { ticket, paths, feedback }, schema, options,
     ) as { files?: Partial<PlannedFile>[] } | null
     const files = answer?.files
     if (!Array.isArray(files) || files.length < 1 || files.length > 5) {
       feedback = 'Geef een lijst met 1 tot 5 kleine implementatiebestanden. Is het ticket te groot, plan dan alleen het eerste samenhangende deel.'
     } else if (files.some(file => typeof file?.path !== 'string' || !allowed(file.path) || file.path.startsWith('tests/'))) {
-      feedback = 'Gebruik alleen paden in app/, lib/, server/ of public/ (.ts, .vue, .scss, .css, .json of .svg), zonder ./ ervoor. API-routes zijn .ts-bestanden in server/api.'
+      feedback = 'Gebruik alleen paden in app/, lib/, server/, shared/ of public/ (.ts, .vue, .scss, .css, .json of .svg), of nuxt.config.ts en app.config.ts, zonder ./ ervoor. API-routes zijn .ts-bestanden in server/api.'
     } else if (new Set(files.map(file => file.path)).size !== files.length) {
       feedback = 'Elk bestandspad mag maar één keer voorkomen.'
     } else if (files.some(file => typeof file.purpose !== 'string' || !file.purpose.trim()

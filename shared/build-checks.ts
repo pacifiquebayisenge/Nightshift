@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs'
 import { readFile, readdir, writeFile } from 'node:fs/promises'
 import { builtinModules } from 'node:module'
 import { dirname, join, relative, posix } from 'node:path'
-import { allowed, availablePackages, maxFileChars, sourceDirectories, type PlannedFile } from './build-config.ts'
+import { allowed, availablePackages, maxFileChars, rootFiles, sourceDirectories, type PlannedFile } from './build-config.ts'
 
 // Controles en herstelhulp op bestanden. Geen model, Docker of Git.
 export async function sourcePaths(workspace: string) {
@@ -10,7 +10,7 @@ export async function sourcePaths(workspace: string) {
   return (await Promise.all(directories.map(async dir =>
     (await readdir(join(workspace, dir), { recursive: true, withFileTypes: true }))
       .filter(entry => entry.isFile()).map(entry => join(entry.parentPath, entry.name).slice(workspace.length + 1)),
-  ))).flat().filter(allowed).sort()
+  ))).flat().concat(rootFiles.filter(file => existsSync(join(workspace, file)))).filter(allowed).sort()
 }
 
 // Laat waarschuwingen, pnpm-regels en node_modules-stacktraces weg en begin bij de eerste echte fout.
@@ -138,6 +138,10 @@ export async function precheck(workspace: string, written: PlannedFile[], planne
       if (scripts.some(tag => !/\bsetup\b/.test(tag) || !/\blang=(["'])ts\1/.test(tag))) { fail('<script> moet setup en lang="ts" bevatten: <script setup lang="ts">.'); continue }
       const styles = source.match(/<style\b[^>]*>/g) ?? []
       if (styles.some(tag => !/\bscoped\b/.test(tag) || !/\blang=(["'])scss\1/.test(tag))) { fail('<style> moet scoped en lang="scss" hebben: <style scoped lang="scss">.'); continue }
+    }
+    if (path === 'nuxt.config.ts') {
+      if (!/\bdevServer\b[\s\S]*\bport\s*:\s*3000\b/.test(source)) { fail("moet devServer: { host: 'localhost', port: 3000 } behouden."); continue }
+      if (/\bmodules\s*:/.test(source)) { fail('mag geen modules gebruiken: er zijn geen extra pakketten geïnstalleerd. Verwijder modules.'); continue }
     }
     if (path === 'app/app.vue' && (source.length > 1500 || !/<(?:NuxtPage|RouterView)\b/.test(source))) {
       fail('moet een korte shell zijn met <NuxtPage />. Zet schermen en paginainhoud in app/pages/*.vue en componenten in app/components.')

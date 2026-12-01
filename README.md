@@ -70,6 +70,13 @@ Vitest-tests in `tests/**/*.test.ts`. Na een geslaagde Vitest-run pusht Night
 Shift de branch en opent hij een pull request naar `master`. Het ticket staat
 dan in Review en de worker wacht.
 
+Het model mag een volledige Nuxt 4-app bouwen: `app/` (pages, components, layouts,
+middleware, plugins, composables, stores, assets met SCSS), `server/` (API-routes),
+`shared/`, `lib/`, `public/` (SVG, JSON) en `nuxt.config.ts` of `app.config.ts`.
+`nuxt.config.ts` moet `devServer` op `localhost:3000` houden en mag geen modules
+gebruiken, want er worden geen extra pakketten geïnstalleerd. `package.json`,
+`tsconfig.json` en `vitest.config.ts` beheert Night Shift zelf.
+
 Merge de PR op GitHub. Binnen ongeveer 20 seconden ziet de worker de merge,
 haalt hij de nieuwe `master` op en maakt hij de branch voor het volgende ticket
 vanaf daar. Als een ticket mislukt, pauzeert de wachtrij. Een PR die je sluit

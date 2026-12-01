@@ -75,9 +75,20 @@ describe('hervatten na herstart', () => {
 describe('toegestane bestandstypes', () => {
   it('staat meer dan .ts, .vue en .css toe', async () => {
     const { allowed } = await import('../shared/build-config.ts')
-    for (const path of ['app/styles/main.scss', 'app/data/tasks.json', 'app/assets/logo.svg', 'server/api/tasks.get.ts', 'public/favicon.svg', 'app/pages/[id].vue'])
+    for (const path of ['app/styles/main.scss', 'app/data/tasks.json', 'app/assets/logo.svg', 'server/api/tasks.get.ts', 'public/favicon.svg', 'app/pages/[id].vue', 'nuxt.config.ts', 'app.config.ts', 'shared/types.ts', 'app/layouts/default.vue', 'app/middleware/auth.ts'])
       expect(allowed(path), path).toBe(true)
-    for (const path of ['server/api/x.vue', 'public/run.ts', 'nuxt.config.ts', 'app/x.exe', '../app/x.ts', 'node_modules/a.ts'])
+    for (const path of ['server/api/x.vue', 'public/run.ts', 'package.json', 'tsconfig.json', 'src/nuxt.config.ts', 'app/x.exe', '../app/x.ts', 'node_modules/a.ts'])
       expect(allowed(path), path).toBe(false)
+  })
+})
+
+describe('nuxt.config.ts', () => {
+  it('behoudt poort 3000 en verbiedt modules', async () => {
+    const good = await project({ 'nuxt.config.ts': "export default defineNuxtConfig({ devServer: { host: 'localhost', port: 3000 } })\n" })
+    expect(await precheck(good, plan('nuxt.config.ts'), plan('nuxt.config.ts'))).toEqual([])
+    const noPort = await project({ 'nuxt.config.ts': 'export default defineNuxtConfig({})\n' })
+    expect((await precheck(noPort, plan('nuxt.config.ts'), plan('nuxt.config.ts')))[0]!.message).toContain('3000')
+    const modules = await project({ 'nuxt.config.ts': "export default defineNuxtConfig({ modules: ['@pinia/nuxt'], devServer: { port: 3000 } })\n" })
+    expect((await precheck(modules, plan('nuxt.config.ts'), plan('nuxt.config.ts')))[0]!.message).toContain('modules')
   })
 })
