@@ -203,6 +203,7 @@ describe('ticketkwaliteit', () => {
   })
   it('keurt grote, vage en gemengde tickets af en laat een goed ticket door', async () => {
     const { lintTicket } = await import('../shared/ticket-quality.ts')
+    const bad = lintTicket({ title: 'Basisopzet', criteria: ['De pagina laadt zonder crashen of foutmeldingen', 'Opslag in de lokale omgeving'], files: [
       { path: 'app/pages/tasks.vue', purpose: 'p' }, { path: 'app/stores/tasks.ts', purpose: 's' }] })
     expect(bad.join('\n')).toMatch(/pagina en een store/)
     expect(bad.join('\n')).toMatch(/crashen|foutmeld/)
