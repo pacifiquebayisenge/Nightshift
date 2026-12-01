@@ -1,4 +1,5 @@
 import { activity } from './activity.ts'
+import { AbortedError, abortSignal, wasAborted } from './abort.ts'
 import { InfraFailure, ModelFailure } from './failures.ts'
 
 export type ChatMessage = { role: 'user' | 'assistant'; content: string }
@@ -63,7 +64,7 @@ export async function ask(role: string, context: unknown, format: object | undef
           ...(options.history ?? []),
         ],
       }),
-      signal: AbortSignal.timeout(300_000),
+      signal: AbortSignal.any([AbortSignal.timeout(300_000), abortSignal()]),
     })
     if (!response.ok) throw new InfraFailure('Ollama gaf HTTP ' + response.status + ' voor ' + model + (response.status === 404 ? ' (model niet gevonden?)' : '') + ': ' + (await response.text().catch(() => '')).slice(0, 300))
     const result = await response.json()
@@ -82,6 +83,10 @@ export async function ask(role: string, context: unknown, format: object | undef
     report('Antwoord ontvangen na ' + elapsed() + ' s' + tokens + '.')
     return answer
   } catch (error) {
+    if (wasAborted()) {
+      report('Ollama-aanvraag afgebroken door de gebruiker.')
+      throw new AbortedError('Afgebroken door de gebruiker.')
+    }
     const reason = error instanceof Error ? error.name : 'Onbekende fout'
     report('Ollama-aanvraag mislukt na ' + elapsed() + ' s (' + reason + ').')
     // Netwerkfouten en time-outs (Ollama draait niet, geen geheugen) zijn infrastructuur, geen modelfout.

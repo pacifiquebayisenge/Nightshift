@@ -8,6 +8,8 @@ import { gpuLimit, installGpuSafety } from './shared/gpu-limit.ts'
 import { loadConfig } from './shared/config.ts'
 import { syncPullRequests } from './shared/pr-gate.ts'
 import { resumeQueue } from './shared/resume.ts'
+import { AbortedError, requestAbort, resetAbort, wasAborted } from './shared/abort.ts'
+import { getControl, setControl } from './shared/control.ts'
 import { isTicketList, lintAll, normalizeTicket } from './shared/ticket-quality.ts'
 
 const ticketSchema = {
@@ -68,6 +70,8 @@ async function plan(build: { id: string; project_id: string; brief: string }) {
       }
     })
   } catch (error) {
+    // Een afgebroken planning blijft in de wachtrij en wordt na Start opnieuw opgepakt.
+    if (error instanceof AbortedError || wasAborted()) { activity(trace.agent, trace.projectId, 'Planning afgebroken door de gebruiker.'); return }
     transaction(() => {
       const updated = db.prepare("UPDATE builds SET status = 'failed', error = ? WHERE id = ? AND status = 'queued'")
         .run(error instanceof Error ? error.message : 'Onbekende planningsfout', build.id)
@@ -96,6 +100,23 @@ console.log('GPU-limiet: ' + (gpuLimit.active ? 'actief (max ' + config.gpuLimit
 for (const resumed of resumeQueue(db, (projectId, message) => { log(projectId, message); activity('Developer', projectId, message) })) {
   console.log('Hervat: tickets ' + resumed.tickets.join(', ') + ' staan weer in de wachtrij, in volgorde.')
 }
+// Na een herstart begint de worker gepauzeerd. Het dashboard heeft een Start-knop; met --start of NIGHTSHIFT_AUTOSTART=1 begint hij meteen.
+const autoStart = process.argv.includes('--start') || process.env.NIGHTSHIFT_AUTOSTART === '1'
+setControl('paused', autoStart ? '0' : '1')
+setControl('abort', '')
+setControl('alive', String(Date.now()))
+console.log(autoStart ? 'Autostart: de worker begint meteen.' : 'Gepauzeerd: druk op Start in het dashboard (of start met pnpm worker --start).')
+let working = false
+// Elke seconde: laat zien dat de worker leeft en luister naar de Afbreken-knop.
+const control = setInterval(() => {
+  setControl('alive', String(Date.now()))
+  if (getControl('abort')) {
+    setControl('abort', '')
+    setControl('paused', '1')
+    if (working) { console.log('[' + new Date().toISOString() + '] Afbreken aangevraagd door de gebruiker.'); requestAbort() }
+  }
+}, 1000)
+let lastPausedNotice = 0
 let idleSince = Date.now()
 let lastIdleNotice = 0
 let lastPrCheck = 0
@@ -106,6 +127,14 @@ while (!stopping) {
   // Een ticket in Review wacht op de merge van zijn PR in master. Pas daarna start het volgende ticket.
   if (Date.now() - lastPrCheck >= 20_000) { lastPrCheck = Date.now(); waitingOn = await syncPullRequests() }
   const build = db.prepare("SELECT id, project_id, brief FROM builds WHERE status = 'queued' ORDER BY rowid LIMIT 1").get()
+  // Planning mag altijd door. Tickets uitvoeren gebeurt pas na Start.
+  if (!build && getControl('paused') === '1') {
+    if (Date.now() - lastPausedNotice >= 60_000) { console.log('[' + new Date().toISOString() + '] Gepauzeerd. Druk op Start in het dashboard.'); lastPausedNotice = Date.now() }
+    await delay(1000)
+    continue
+  }
+  working = true
+  try {
   if (build) await plan({ id: String(build.id), project_id: String(build.project_id), brief: String(build.brief) })
   else if (await executeTicket()) idleSince = Date.now()
   else {
@@ -119,4 +148,9 @@ while (!stopping) {
     }
     await delay(1000)
   }
+  } finally {
+    working = false
+    if (wasAborted()) { resetAbort(); console.log('[' + new Date().toISOString() + '] Afgebroken. Druk op Start om verder te gaan.') }
+  }
 }
+clearInterval(control)

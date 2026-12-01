@@ -3,6 +3,7 @@ import { hasBriefBody } from '../../shared/brief'
 import { randomUUID } from 'node:crypto'
 import { db, log, project, transaction } from '../../shared/db'
 import { ask, type ChatMessage } from '../../shared/model'
+import { setControl } from '../../shared/control'
 
 export default defineEventHandler(async (event) => {
   if (event.method === 'GET') {
@@ -40,6 +41,12 @@ export default defineEventHandler(async (event) => {
       db.prepare('DELETE FROM projects WHERE id = ?').run(id)
       return { deleted: true }
     })
+  }
+  if (['worker-start', 'worker-pause', 'worker-abort'].includes(body.action)) {
+    if (body.action === 'worker-start') { setControl('paused', '0'); log(id, 'Worker gestart via het dashboard.') }
+    else if (body.action === 'worker-pause') { setControl('paused', '1'); log(id, 'Worker gepauzeerd: het lopende ticket wordt nog afgemaakt.') }
+    else { setControl('paused', '1'); setControl('abort', String(Date.now())); log(id, 'Afbreken aangevraagd: het lopende ticket stopt en gaat terug naar de wachtrij.') }
+    return project(id)
   }
   if (['execute-ticket', 'execute-all', 'edit-ticket', 'accept-ticket'].includes(body.action)) {
     return transaction(() => {

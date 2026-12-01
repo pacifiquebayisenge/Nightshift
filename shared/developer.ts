@@ -2,6 +2,7 @@ import { runTicketLadder } from './ticket-ladder.ts'
 import { execFile } from 'node:child_process'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { resolve, join } from 'node:path'
+import { AbortedError, wasAborted } from './abort.ts'
 import { promisify } from 'node:util'
 import { activity } from './activity.ts'
 import { db, log, transaction } from './db.ts'
@@ -106,7 +107,11 @@ export async function executeTicket() {
     }
   } catch (failure) {
     const error = failure as { code?: string; stderr?: string; stdout?: string; message?: string }
-    result = error.code === 'ENOENT'
+    if (failure instanceof AbortedError || wasAborted()) {
+      // Afgebroken door de gebruiker: het ticket gaat terug naar de wachtrij en wacht op Start.
+      status = 'queued'
+      result = 'Afgebroken door de gebruiker.'
+    } else result = error.code === 'ENOENT'
       ? 'Een vereiste tool ontbreekt. Controleer Docker, Git en GitHub CLI.'
       : (error.stderr?.trim() || error.stdout?.trim() || error.message || result).slice(0, 8000)
   }
@@ -123,11 +128,12 @@ export async function executeTicket() {
     const solvedBy = solvedStep ? steps.find(attempt => attempt.step === solvedStep) : undefined
     log(projectId, status === 'review'
       ? 'Developer leverde een module en geslaagde tests op voor review' + (solvedBy ? ' (stap ' + solvedBy.step + ': ' + solvedBy.model + ').' : '.')
-      : status === 'needs-human' ? 'Geen enkele stap van de modelladder loste het ticket op. Het heeft een mens nodig.'
+      : status === 'queued' ? 'Ticket afgebroken door de gebruiker. Het staat weer in de wachtrij.'
+        : status === 'needs-human' ? 'Geen enkele stap van de modelladder loste het ticket op. Het heeft een mens nodig.'
         : status === 'blocked-infra' ? 'Het ticket is geblokkeerd door een infrastructuurfout (Ollama, Docker of Git). De wachtrij is gepauzeerd.'
           : 'Ticketuitvoering mislukt. Bekijk het ticket voor details.')
   })
-  report(status === 'review' ? 'Tests geslaagd. Ticket staat in Review.' : 'Ticketuitvoering ' + status + '. ' + JSON.stringify(result.slice(0, 1000)))
+  report(status === 'queued' ? 'Ticket afgebroken. Het staat weer in de wachtrij en wacht op Start.' : status === 'review' ? 'Tests geslaagd. Ticket staat in Review.' : 'Ticketuitvoering ' + status + '. ' + JSON.stringify(result.slice(0, 1000)))
   return true
 }
 

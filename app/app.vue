@@ -19,6 +19,7 @@ type Project = ProjectSummary & {
     runs: { ticket_index: number; status: string; workspace: string | null; result: string | null; attempts: string | null; solved_step: number | null; pr_url: string | null }[]
     tickets: { title: string; criteria: string[] }[]
   }
+  worker?: { paused: boolean; online: boolean }
 }
 
 const { data: projects, refresh } = await useFetch<ProjectSummary[]>('/api/projects')
@@ -133,6 +134,7 @@ watch(() => [chatOpen.value, selected.value?.messages.length], async () => {
   if (chatScroll.value) chatScroll.value.scrollTop = chatScroll.value.scrollHeight
 })
 
+const runningTicket = computed(() => selected.value?.build?.runs.some(run => run.status === 'running'))
 const activeTicket = computed(() => selected.value?.build?.runs.some(run =>
   run.status === 'queued' || run.status === 'running',
 ))
@@ -170,6 +172,13 @@ function ticketAction(action: string, ticketIndex?: number, fields?: { title: st
     })
     show(updated)
     ticketEdit.value = null
+  })
+}
+
+function workerAction(action: 'worker-start' | 'worker-pause' | 'worker-abort') {
+  return run(async () => {
+    const updated = await $fetch<Project>('/api/projects', { method: 'POST', body: { action, id: selected.value?.id } })
+    show(updated)
   })
 }
 
@@ -288,6 +297,15 @@ onUnmounted(() => clearInterval(poll))
                 <span v-if="activeTicket" class="loading loading-spinner loading-xs" aria-hidden="true"></span>
                 {{ activeTicket ? 'Uitvoering bezig' : 'Start uitvoering' }}
               </button>
+            </div>
+            <div v-if="selected.build.github" class="worker-bar" role="status">
+              <span>
+                <strong>Worker:</strong>
+                {{ !selected.worker?.online ? 'niet verbonden (start pnpm worker)' : selected.worker.paused ? 'gepauzeerd' : runningTicket ? 'werkt aan een ticket' : 'wacht op werk' }}
+              </span>
+              <button v-if="selected.worker?.online && selected.worker.paused" class="btn btn-sm tactile mint" :disabled="busy" @click="workerAction('worker-start')">Start</button>
+              <button v-if="selected.worker?.online && !selected.worker.paused" class="btn btn-sm tactile subtle" :disabled="busy" @click="workerAction('worker-pause')">Pauzeer na dit ticket</button>
+              <button v-if="selected.worker?.online && runningTicket" class="btn btn-sm tactile peach" :disabled="busy" @click="workerAction('worker-abort')">Afbreken</button>
             </div>
             <form v-if="selected.build.status === 'planned' && !selected.build.github" class="card surface ticket-editor"
               @submit.prevent="ticketAction('execute-all', undefined, { github: { name: githubName, description: githubDescription } })">

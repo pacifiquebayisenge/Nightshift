@@ -9,6 +9,7 @@ import { ModelFailure } from './failures.ts'
 import { activity, withHeartbeat } from './activity.ts'
 import { db } from './db.ts'
 import { imageFor, packageJsonFor, readExtra, resolveExtra, availableFor, type Extra } from './packages.ts'
+import { abortSignal } from './abort.ts'
 import { normalizePath, normalizeTicket } from './ticket-quality.ts'
 import { allowed, availablePackages, rootFiles, sourceDirectories, dependencies, tsconfigJson, implementationPrompt, maxFileChars, pnpmVersion, startInstructions, testPrompt, vitestConfig, type PlannedFile } from './build-config.ts'
 import {
@@ -20,7 +21,9 @@ import {
 // Deze functies leven nu in build-checks.ts en build-config.ts. Ze blijven hier bereikbaar voor bestaande imports.
 export { cleanGenerated, errorSignature, feedbackFor, filesAt, fixRootLibImports, precheck, pureTypeScript, repairTargets } from './build-checks.ts'
 
-const exec = promisify(execFile)
+// Elk Git-, gh- en Docker-proces stopt zodra de gebruiker het ticket afbreekt.
+const run = promisify(execFile)
+const exec = ((file: string, args: string[], options: object = {}) => run(file, args, { ...options, signal: abortSignal() })) as unknown as typeof run
 
 // De huidige melder van het lopende ticket. De worker voert één ticket tegelijk uit.
 let say: (message: string) => void = message => console.log(message)

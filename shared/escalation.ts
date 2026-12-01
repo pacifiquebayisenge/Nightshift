@@ -1,4 +1,5 @@
 import type { LadderStep } from './config.ts'
+import { AbortedError, wasAborted } from './abort.ts'
 import { failureKind, failureMessage } from './failures.ts'
 
 export type AttemptRecord = {
@@ -58,6 +59,8 @@ export async function runLadder<T extends { result: string }>(deps: EscalationDe
           record(number, step, true, last.result)
           return { status: 'review', solvedStep: number, result: last.result, attempts, last }
         } catch (error) {
+          // Afbreken door de gebruiker is geen fout van het model of de infrastructuur: stop meteen, zonder escalatie.
+          if (error instanceof AbortedError || wasAborted()) throw new AbortedError('Afgebroken door de gebruiker.')
           const message = failureMessage(error)
           if (failureKind(error) === 'infra') {
             record(number, step, false, message, 'infra')
@@ -86,7 +89,7 @@ async function attemptWithInfraRetry<T extends { result: string }>(
   try {
     return await deps.attempt(input)
   } catch (error) {
-    if (failureKind(error) !== 'infra') throw error
+    if (error instanceof AbortedError || wasAborted() || failureKind(error) !== 'infra') throw error
     note(failureMessage(error), 'infra')
     deps.log('Infrastructuurfout. Eén nieuwe poging na een pauze van ' + Math.round(deps.infraPauseMs / 1000) + ' s.')
     await deps.sleep(deps.infraPauseMs)

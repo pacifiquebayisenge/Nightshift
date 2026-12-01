@@ -26,6 +26,7 @@ db.exec(`
     status TEXT NOT NULL, workspace TEXT, result TEXT,
     UNIQUE (build_id, ticket_index)
   );
+  CREATE TABLE IF NOT EXISTS worker_control (key TEXT PRIMARY KEY, value TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
     detail TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -37,6 +38,13 @@ const runColumns = db.prepare('PRAGMA table_info(ticket_runs)').all().map(column
 if (!runColumns.includes('attempts')) db.exec('ALTER TABLE ticket_runs ADD COLUMN attempts TEXT')
 if (!runColumns.includes('solved_step')) db.exec('ALTER TABLE ticket_runs ADD COLUMN solved_step INTEGER')
 if (!runColumns.includes('pr_url')) db.exec('ALTER TABLE ticket_runs ADD COLUMN pr_url TEXT')
+
+// De worker meldt zich elke paar seconden. Het dashboard toont of hij draait en of hij gepauzeerd is.
+function workerStatus() {
+  const value = (key: string) => db.prepare('SELECT value FROM worker_control WHERE key = ?').get(key)?.value as string | undefined
+  const alive = Number(value('alive') ?? 0)
+  return { paused: value('paused') === '1', online: Date.now() - alive < 10_000 }
+}
 
 export function project(id: string) {
   const row = db.prepare('SELECT * FROM projects WHERE id = ?').get(id)
@@ -52,6 +60,7 @@ export function project(id: string) {
       runs: db.prepare('SELECT * FROM ticket_runs WHERE build_id = ?').all(build.id),
     } : null,
     events: db.prepare('SELECT * FROM events WHERE project_id = ? ORDER BY id DESC').all(id),
+    worker: workerStatus(),
   }
 }
 

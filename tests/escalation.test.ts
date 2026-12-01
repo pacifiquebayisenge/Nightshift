@@ -149,3 +149,19 @@ describe('GPU-limiet wordt altijd teruggezet', () => {
     expect(order).toEqual(['unload', 'reset'])
   })
 })
+
+describe('afbreken', () => {
+  it('stopt de ladder zonder escalatie, maakt het model vrij en zet de GPU-limiet terug', async () => {
+    const { AbortedError } = await import('../shared/abort.ts')
+    const { runLadder } = await import('../shared/escalation.ts')
+    const calls: string[] = []
+    const steps = [{ model: 'a', contextTokens: 8192, raisedGpuLimit: false }, { model: 'b', contextTokens: 8192, raisedGpuLimit: false }]
+    await expect(runLadder({
+      steps, retriesPerStep: 1, infraPauseMs: 0,
+      attempt: async ({ number }) => { calls.push('stap ' + number); throw new AbortedError('stop') },
+      diff: async () => '', gpu: { raise: async () => true, reset: async () => { calls.push('reset') } },
+      unload: async () => { calls.push('unload') }, sleep: async () => undefined, log: () => undefined,
+    })).rejects.toBeInstanceOf(AbortedError)
+    expect(calls).toEqual(['stap 1', 'unload', 'reset'])
+  })
+})

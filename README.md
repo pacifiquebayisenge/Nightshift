@@ -203,3 +203,9 @@ gegooide fout), de configuratie en de Ollama-foutclassificatie.
 - De Project Manager schrijft per ticket 1 tot 3 bestanden (exact pad, doel, exports) in de Nuxt 4-structuur. Paden zonder `app/` worden automatisch hersteld.
 - Daarna volgt een kritische ronde (maximaal drie): vage criteria, te grote tickets, een pagina samen met een store en verkeerde paden worden gemeld en door de PM verbeterd.
 - De Developer gebruikt het bestandenplan uit het ticket en geeft elk bestand een contract mee: de echte importpaden en exportnamen van de andere bestanden.
+
+## Pauzeren, starten en afbreken
+
+- Na `pnpm worker` begint de worker **gepauzeerd**. Druk in het dashboard op **Start** (of start met `pnpm worker --start`, of `NIGHTSHIFT_AUTOSTART=1`). Planning van een nieuwe brief draait ook zonder Start.
+- **Pauzeer na dit ticket**: het lopende ticket wordt afgemaakt, daarna pakt de worker niets meer op.
+- **Afbreken**: stopt het lopende ticket direct (Ollama-aanvraag, Git, Docker), maakt het model vrij, zet de GPU-limiet terug en zet het ticket terug in de wachtrij. Het ticket telt niet als mislukt en de wachtrij blijft gepauzeerd tot je Start indrukt.
