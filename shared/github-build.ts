@@ -201,16 +201,22 @@ export async function buildOnGitHub(input: {
     for (let attempt = 1; !passed && attempt <= 3; attempt++) {
       const assertionRepair = phase === 'tests' && /\bAssertionError\b/.test(feedback) && phaseFiles.every(file => existsSync(join(workspace, file.path)))
       if (assertionRepair) {
-        pending = await assertionSources(workspace, files, feedback)
-        if (!pending.length) throw new ModelFailure('tests: Geen betrokken implementatiebestand gevonden. De falende test blijft behouden.\n' + feedback)
-        report('Vitest-assertion · test behouden · herstel: ' + pending.map(file => file.path).join(', '))
+        // Beurtelings de test (1e en 3e poging) en de implementatie (2e poging) herstellen: een assertion kan aan beide kanten fout zijn.
+        const repairTest = attempt % 2 === 1
+        const sources = await assertionSources(workspace, files, feedback)
+        const testFiles = phaseFiles.filter(file => file.path.startsWith('tests/'))
+        pending = repairTest && testFiles.length ? testFiles : sources
+        if (!pending.length) throw new ModelFailure('tests: Geen betrokken bestand gevonden om te herstellen.\n' + feedback)
+        report('Vitest-assertion · herstel van ' + (repairTest && testFiles.length ? 'de test' : 'de implementatie') + ': ' + pending.map(file => file.path).join(', '))
       }
       for (const file of pending) {
         report('Schrijft ' + file.path + ' · poging ' + attempt + '/3.')
         const context = await sourceContext(workspace, file.path, files, contextTokens)
         const response = await ask(
           (assertionRepair
-            ? 'Herstel de TypeScript-implementatie op basis van het ticket en de falende test. Controleer de argumenten en het verwachte gedrag. Laat de test ongewijzigd.'
+            ? (file.path.startsWith('tests/')
+              ? testPrompt + ' De vorige test faalde. Schrijf de test opnieuw, korter en eenvoudiger: maximaal 5 tests, alleen gedrag uit het ticket. Controleer of je mocks en verwachte waarden kloppen met de implementatie hieronder.'
+              : 'Herstel de TypeScript-implementatie op basis van het ticket en de falende test. Controleer de argumenten en het verwachte gedrag. Laat de test ongewijzigd.')
             : file.path.startsWith('tests/') ? testPrompt
               : implementationPrompt + (phase === 'tests' ? ' Herstel de fout uit de foutuitvoer en laat de tests ongewijzigd.' : '')) + (previous ? ' Deze vorige poging is mislukt. Herhaal haar niet; herstel de oorzaak.' : '') + ' Geef alleen de volledige broncode als platte tekst, zonder uitleg. Volg de geplande exports en bestaande interfaces. Behoud bestaand gedrag. Verwijder of versoepel geen geldige assertions om een test te laten slagen.' + (Object.keys(extra).length ? ' Extra pakketten in dit project: ' + Object.keys(extra).join(', ') + '.' : ''),
           [

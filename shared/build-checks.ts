@@ -118,9 +118,12 @@ export async function precheck(workspace: string, written: PlannedFile[], planne
     const fail = (message: string, size = false) => {
       if (!problems.some(problem => problem.path === path && problem.message === path + ': ' + message)) problems.push({ path, message: path + ': ' + message, size })
     }
-    if (source.trim().length < 20 && !path.startsWith('tests/')) {
+    if (source.trim().length < 20) {
       fail('is leeg of bijna leeg. Schrijf de volledige inhoud van dit bestand.')
       continue
+    }
+    if (path.startsWith('tests/') && source.length > 6000) {
+      fail('is te groot (' + source.length + ' tekens). Schrijf maximaal 5 korte tests, onder 3000 tekens.', true)
     }
     if (path.endsWith('.ts') && /^\s*<(?:script|template|style)\b/m.test(source)) {
       fail('bevat Vue-code (<script>, <template> of <style>). Zet Vue-code alleen in .vue-bestanden en schrijf hier pure TypeScript.')
