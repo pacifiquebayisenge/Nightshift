@@ -142,9 +142,10 @@ export async function precheck(workspace: string, written: PlannedFile[], planne
     }
     if (path.startsWith('tests/')) {
       const testedModules = planned.filter(file => !file.path.startsWith('tests/')).map(file => file.path.replace(/\.\w+$/, '').split('/').pop())
-      const mocksTested = [...source.matchAll(/vi\.mock\(\s*['"]([^'"]+)['"]/g)].some(match => testedModules.includes(match[1]!.replace(/\.\w+$/, '').split('/').pop()))
+      const mockedTested = [...source.matchAll(/vi\.mock\(\s*['"]([^'"]+)['"]/g)].map(match => match[1]!).find(name => testedModules.includes(name.replace(/\.\w+$/, '').split('/').pop()))
+      const mocksTested = Boolean(mockedTested)
       const banned = [/vi\.mockedModule/, /__NITRO_CONTEXT__/, /import\.meta\.(?:client|server)/].find(pattern => pattern.test(source)) ?? (mocksTested ? /vi\.mock van de geteste module/ : undefined)
-      if (banned) { fail('bevat ' + banned.source.replace(/\\/g, '') + '. Dat bestaat niet of mockt de code die je moet testen. Importeer de echte functies, gebruik de echte localStorage van happy-dom (localStorage.clear() in beforeEach) en test alleen gedrag.'); continue }
+      if (banned) { fail('bevat ' + banned.source.replace(/\\/g, '') + (mockedTested ? ' (' + mockedTested + ')' : '') + '. Dat bestaat niet of mockt de code die je moet testen. Importeer de echte functies, gebruik de echte localStorage van happy-dom (localStorage.clear() in beforeEach) en test alleen gedrag.'); continue }
     }
     // Mocks bewaren hun aanroepen tussen tests. Zonder wissen slaagt een test vals omdat een eerdere test de mock al aanriep.
     if (path.startsWith('tests/') && /\bvi\.(?:mock|fn|spyOn)\(/.test(source) && !/\b(?:vi\.(?:clearAllMocks|resetAllMocks|restoreAllMocks)|mockClear|mockReset|mockRestore)\b/.test(source)) {
@@ -404,4 +405,26 @@ export function fixAliasImports(path: string, source: string, known: Set<string>
     const relativePath = relative(dirname(path), target)
     return head + quote + (relativePath.startsWith('.') ? relativePath : './' + relativePath) + quote
   })
+}
+
+// Een test met mocks die nergens gewist worden slaagt soms vals. Dit is mechanisch te herstellen, dus laat het model er niet twee rondes aan kwijt zijn.
+export function ensureClearMocks(path: string, source: string) {
+  if (!path.startsWith('tests/') || !/\bvi\.(?:mock|fn|spyOn)\(/.test(source)) return source
+  if (/\b(?:vi\.(?:clearAllMocks|resetAllMocks|restoreAllMocks)|mockClear|mockReset|mockRestore)\b/.test(source)) return source
+  let out = source
+  const hook = /beforeEach\(\s*(?:async\s*)?\(\s*\)\s*=>\s*\{/
+  if (hook.test(out)) out = out.replace(hook, match => match + '\n    vi.clearAllMocks()')
+  else {
+    const imports = [...out.matchAll(/^import\b[^\n]*$/gm)]
+    const last = imports.at(-1)
+    const insertAt = last ? (last.index ?? 0) + last[0].length : 0
+    out = out.slice(0, insertAt) + '\n\nbeforeEach(() => {\n  vi.clearAllMocks()\n})\n' + out.slice(insertAt)
+  }
+  // Staat er een import uit vitest, zorg dan dat beforeEach en vi daarin zitten.
+  out = out.replace(/import\s*\{([^}]*)\}\s*from\s*(['"])vitest\2/, (match, names: string, quote: string) => {
+    const list = names.split(',').map(name => name.trim()).filter(Boolean)
+    for (const needed of ['beforeEach', 'vi']) if (!list.includes(needed)) list.push(needed)
+    return 'import { ' + list.join(', ') + ' } from ' + quote + 'vitest' + quote
+  })
+  return out
 }

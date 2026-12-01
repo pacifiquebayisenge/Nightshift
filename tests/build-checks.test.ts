@@ -393,3 +393,16 @@ describe('fixAliasImports', () => {
     expect(out).toContain("'~/niet/bestaand'")
   })
 })
+
+describe('ensureClearMocks', () => {
+  it('voegt vi.clearAllMocks toe in een bestaande beforeEach of een nieuwe', async () => {
+    const { ensureClearMocks } = await import('../shared/build-checks.ts')
+    const withHook = "import { it } from 'vitest'\nconst f = vi.fn()\nbeforeEach(() => {\n  f()\n})\n"
+    expect(ensureClearMocks('tests/a.test.ts', withHook)).toContain('vi.clearAllMocks()')
+    const without = "import { describe, it } from 'vitest'\nconst f = vi.fn()\nit('x', () => f())\n"
+    const out = ensureClearMocks('tests/a.test.ts', without)
+    expect(out).toContain('beforeEach(() => {\n  vi.clearAllMocks()')
+    expect(out).toMatch(/import \{[^}]*beforeEach[^}]*vi[^}]*\} from 'vitest'/)
+    expect(ensureClearMocks('lib/a.ts', without)).toBe(without)
+  })
+})

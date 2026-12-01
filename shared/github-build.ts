@@ -14,7 +14,7 @@ import { normalizePath, normalizeTicket } from './ticket-quality.ts'
 import { allowed, availablePackages, rootFiles, sourceDirectories, dependencies, tsconfigJson, implementationPrompt, maxFileChars, pnpmVersion, startInstructions, testPrompt, vitestConfig, type PlannedFile } from './build-config.ts'
 import {
   assertionSources, cleanDiagnostics, cleanGenerated, cleanOutput, errorSignature, feedbackFor, filesAt, fixRootLibImports, fixTypeImports,
-  exportContract, fixAliasImports, precheck, pureTypeScript, repairTargets, sourcePaths,
+  ensureClearMocks, exportContract, fixAliasImports, precheck, pureTypeScript, repairTargets, sourcePaths,
   stripSelfImports,
 } from './build-checks.ts'
 
@@ -197,11 +197,11 @@ export async function buildOnGitHub(input: {
       const destination = join(workspace, testTarget.path)
       await mkdir(resolve(destination, '..'), { recursive: true })
       const knownPaths = new Set([...await sourcePaths(workspace), ...files.map(file => file.path)])
-      await writeFile(destination, fixAliasImports(testTarget.path, stripSelfImports(testTarget.path, cleaned), knownPaths))
+      await writeFile(destination, ensureClearMocks(testTarget.path, fixAliasImports(testTarget.path, stripSelfImports(testTarget.path, cleaned), knownPaths)))
       const problems = await precheck(workspace, [testTarget], files)
       await rm(destination, { force: true })
       if (problems.length) { hint = ' Los dit op: ' + problems.map(problem => problem.message).join(' ').slice(0, 600); report('Testspecificatie afgewezen · ' + JSON.stringify(problems.map(problem => problem.message).join(' ').slice(0, 400))); continue }
-      const candidate = fixAliasImports(testTarget.path, stripSelfImports(testTarget.path, cleaned), knownPaths)
+      const candidate = ensureClearMocks(testTarget.path, fixAliasImports(testTarget.path, stripSelfImports(testTarget.path, cleaned), knownPaths))
       if (!fallbackSpec) fallbackSpec = candidate
       // Dekt de test elk criterium van het ticket? Een criterium zonder test wordt nooit gecontroleerd.
       const coverage = await ask(
@@ -302,7 +302,7 @@ export async function buildOnGitHub(input: {
         }
         const destination = join(workspace, file.path)
         await mkdir(resolve(destination, '..'), { recursive: true })
-        const withoutSelf = fixAliasImports(file.path, stripSelfImports(file.path, output), new Set([...await sourcePaths(workspace), ...files.map(entry => entry.path)]))
+        const withoutSelf = ensureClearMocks(file.path, fixAliasImports(file.path, stripSelfImports(file.path, output), new Set([...await sourcePaths(workspace), ...files.map(entry => entry.path)])))
         if (withoutSelf !== output) report(file.path + ' · import van het bestand zelf verwijderd.')
         await writeFile(destination, withoutSelf)
         report(file.path + ' geschreven (' + output.length + ' tekens).')
