@@ -32,6 +32,11 @@ db.exec(`
   );
 `)
 
+// Oudere databases krijgen de kolommen voor de modelladder erbij: alle pogingen en de stap die het ticket oploste.
+const runColumns = db.prepare('PRAGMA table_info(ticket_runs)').all().map(column => String(column.name))
+if (!runColumns.includes('attempts')) db.exec('ALTER TABLE ticket_runs ADD COLUMN attempts TEXT')
+if (!runColumns.includes('solved_step')) db.exec('ALTER TABLE ticket_runs ADD COLUMN solved_step INTEGER')
+
 export function project(id: string) {
   const row = db.prepare('SELECT * FROM projects WHERE id = ?').get(id)
   if (!row) return null

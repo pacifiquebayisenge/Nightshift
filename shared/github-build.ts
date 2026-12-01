@@ -1,40 +1,33 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { existsSync } from "node:fs"
 import { execFile } from 'node:child_process'
-import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
-import { builtinModules } from 'node:module'
-import { dirname, join, relative, resolve, posix } from 'node:path'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { dirname, join, relative, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import { ask, contextTokens } from './model.ts'
+import { ask, contextTokens as defaultContext, unloadCurrent } from './model.ts'
+import { ModelFailure } from './failures.ts'
 import { activity } from './activity.ts'
 import { db } from './db.ts'
+import { allowed, availablePackages, dependencies, tsconfigJson, image, implementationPrompt, maxFileChars, pnpmVersion, startInstructions, testPrompt, vitestConfig, type PlannedFile } from './build-config.ts'
+import {
+  assertionSources, cleanDiagnostics, cleanGenerated, cleanOutput, errorSignature, feedbackFor, filesAt, fixRootLibImports,
+  precheck, pureTypeScript, repairTargets, sourcePaths,
+} from './build-checks.ts'
+
+// Deze functies leven nu in build-checks.ts en build-config.ts. Ze blijven hier bereikbaar voor bestaande imports.
+export { cleanGenerated, errorSignature, feedbackFor, filesAt, fixRootLibImports, precheck, pureTypeScript, repairTargets } from './build-checks.ts'
 
 const exec = promisify(execFile)
-const pnpmVersion = '10.34.9'
-const packageJson = {
-  private: true, type: 'module', packageManager: 'pnpm@' + pnpmVersion,
-  scripts: { dev: 'nuxt dev', build: 'nuxt build', test: 'vitest run --config vitest.config.ts' },
-  // De testpakketten laten Vue-componenten in Vitest draaien: @vitejs/plugin-vue leest .vue-bestanden en happy-dom levert de DOM.
-  devDependencies: { vitest: '4.1.0', typescript: '5.9.3', '@vue/test-utils': '2.6.0', '@vitejs/plugin-vue': '6.0.11', 'happy-dom': '21.0.4', sass: '1.108.2' },
-  dependencies: { nuxt: '4.7.0', vue: '3.5.46', 'vue-router': '4.6.4', zod: '4.6.7' },
-}
-const dependencies = JSON.stringify(packageJson, null, 2)
-// De tag volgt de inhoud van package.json, zodat een gewijzigde pakketlijst vanzelf een nieuwe image bouwt.
-const image = 'nightshift-nuxt:' + createHash('sha256').update(dependencies).digest('hex').slice(0, 12)
-// Onder pnpm kun je alleen directe dependencies importeren. Dit zijn de pakketten die het model mag gebruiken.
-// sass wordt alleen door Vite gebruikt voor <style lang="scss"> en wordt nooit geïmporteerd.
-const availablePackages = [...Object.keys(packageJson.dependencies), ...Object.keys(packageJson.devDependencies)].filter(name => name !== 'sass')
-const vitestConfig = "import { defineConfig } from 'vitest/config'\nimport vue from '@vitejs/plugin-vue'\nexport default defineConfig({ plugins: [vue()], test: { environment: 'happy-dom', globals: true, include: ['tests/**/*.test.ts'] } })\n"
-const startInstructions = '`pnpm install` gevolgd door `pnpm dev`. De app draait op http://localhost:3000.\nTests draaien met `pnpm test`.\nInstalleer pnpm ' + pnpmVersion + ' met `corepack enable` of `npm install -g pnpm@' + pnpmVersion + '`.\n'
-const segment = '\\[?[a-zA-Z0-9_-]+\\]?'
-const filePattern = new RegExp('^(?:app|tests|lib)/(?:' + segment + '/)*' + segment + '(?:\\.[a-zA-Z0-9_-]+)+$')
-const allowed = (path: string) => filePattern.test(path) && (path.startsWith('tests/') ? path.endsWith('.test.ts') : /\.(vue|ts|css)$/.test(path))
 
 export async function buildOnGitHub(input: {
   buildId: string; projectId: string; ticketIndex: number; brief: string; tickets: { title: string; criteria: string[] }[]
   target: { name: string; description: string; repo: string | null }
+  // Stap van de modelladder en, vanaf stap 2, de mislukte vorige poging (diff en exacte checkuitvoer).
+  step?: { model: string; contextTokens: number }
+  previous?: { diff: string; output: string }
 }) {
-  const { buildId, projectId, ticketIndex, brief, tickets, target } = input
+  const { buildId, projectId, ticketIndex, brief, tickets, target, previous } = input
+  const contextTokens = input.step?.contextTokens ?? defaultContext
   const workspace = resolve('.night-shift', 'github', buildId)
   const trace = { agent: 'Developer', projectId }
   await mkdir(workspace, { recursive: true })
@@ -78,17 +71,21 @@ export async function buildOnGitHub(input: {
   const branch = 'nightshift/ticket-' + (ticketIndex + 1)
   await git('checkout', integration)
   // Reuse the same checkout and branch after a retry.
-  await git('checkout', '-B', branch, integration)
+  const branchExists = await git('show-ref', '--verify', 'refs/heads/' + branch).then(() => true, () => false)
+  if (previous && branchExists) await git('checkout', branch)
+  else await git('checkout', '-B', branch, integration)
   const ticket = tickets[ticketIndex]!
   await writeFile(join(workspace, 'package.json'), dependencies + '\n')
   await migrateReadmeToPnpm(workspace)
   await writeFile(join(workspace, 'vitest.config.ts'), vitestConfig)
+  await writeFile(join(workspace, 'tsconfig.json'), tsconfigJson)
   const report = (message: string) => activity(trace.agent, projectId, 'Ticket ' + (ticketIndex + 1) + '/' + tickets.length + ' · ' + message)
   // Het antwoord deelt het contextvenster met de prompt. Begrens het zodat een lus niet tot de timeout doorgaat.
-  const modelOptions = { trace, think: false, contextTokens, maxTokens: Math.floor(contextTokens / 2) }
-  report('Ollama-context ingesteld op ' + contextTokens + ' tokens.')
+  const modelOptions = { trace, think: false, contextTokens, maxTokens: Math.floor(contextTokens / 2), ...(input.step ? { model: input.step.model } : {}) }
+  report('Model ' + (input.step?.model ?? 'standaard') + ' · Ollama-context ingesteld op ' + contextTokens + ' tokens.')
   report('Bestandspaden en publieke exports plannen.')
-  const priorFailure = db.prepare('SELECT result FROM ticket_runs WHERE build_id = ? AND ticket_index = ?').get(buildId, ticketIndex)?.result
+  // Alleen een volgende stap van de ladder krijgt de vorige poging mee. Een nieuw ticket begint altijd schoon.
+  const priorFailure = previous?.output
   // Een nieuwe start begint met de code van de integratiebranch. Restanten van een mislukte run zijn alleen bedoeld voor een herstelpoging.
   const retrying = typeof priorFailure === 'string' && priorFailure.length > 0
   if (!retrying) {
@@ -143,7 +140,7 @@ export async function buildOnGitHub(input: {
       const assertionRepair = phase === 'tests' && /\bAssertionError\b/.test(feedback)
       if (assertionRepair) {
         pending = await assertionSources(workspace, files, feedback)
-        if (!pending.length) throw new Error('tests: Geen betrokken implementatiebestand gevonden. De falende test blijft behouden.\n' + feedback)
+        if (!pending.length) throw new ModelFailure('tests: Geen betrokken implementatiebestand gevonden. De falende test blijft behouden.\n' + feedback)
         report('Vitest-assertion · test behouden · herstel: ' + pending.map(file => file.path).join(', '))
       }
       for (const file of pending) {
@@ -153,19 +150,20 @@ export async function buildOnGitHub(input: {
           (assertionRepair
             ? 'Herstel de TypeScript-implementatie op basis van het ticket en de falende test. Controleer de argumenten en het verwachte gedrag. Laat de test ongewijzigd.'
             : file.path.startsWith('tests/') ? testPrompt
-              : implementationPrompt + (phase === 'tests' ? ' Herstel de fout uit de foutuitvoer en laat de tests ongewijzigd.' : '')) + ' Geef alleen de volledige broncode als platte tekst, zonder uitleg. Volg de geplande exports en bestaande interfaces. Behoud bestaand gedrag. Verwijder of versoepel geen geldige assertions om een test te laten slagen.',
+              : implementationPrompt + (phase === 'tests' ? ' Herstel de fout uit de foutuitvoer en laat de tests ongewijzigd.' : '')) + (previous ? ' Deze vorige poging is mislukt. Herhaal haar niet; herstel de oorzaak.' : '') + ' Geef alleen de volledige broncode als platte tekst, zonder uitleg. Volg de geplande exports en bestaande interfaces. Behoud bestaand gedrag. Verwijder of versoepel geen geldige assertions om een test te laten slagen.',
           [
             'Ticket: ' + JSON.stringify(ticket).slice(0, 1800),
             'Te schrijven bestand en exports: ' + JSON.stringify(file).slice(0, 800),
             'Geplande paden: ' + files.map(entry => entry.path).join(', '),
             'Foutuitvoer:\n' + feedbackFor(file.path, feedback).slice(0, 1800),
+            ...(previous ? ['Vorige poging (diff):\n' + previous.diff.slice(0, Math.floor(contextTokens * 0.5))] : []),
             context,
           ].join('\n\n'), undefined, modelOptions,
         )
         const cleaned = typeof response === 'string' ? cleanGenerated(response) : ''
         const output = file.path.endsWith('.ts') ? pureTypeScript(cleaned) : cleaned
         if (!output || output.length > 30_000) {
-          throw new Error('Qwen gaf geen bruikbare inhoud voor ' + file.path + '.')
+          throw new ModelFailure('Het model gaf geen bruikbare inhoud voor ' + file.path + '.')
         }
         const destination = join(workspace, file.path)
         await mkdir(resolve(destination, '..'), { recursive: true })
@@ -204,7 +202,7 @@ export async function buildOnGitHub(input: {
         if (assertionRepair) {
           report('Nuxt-build na herstel van de implementatie.')
           const build = await verifyAttempt(workspace, 'implementation')
-          if (!build.passed) throw new Error('implementation: ' + build.output)
+          if (!build.passed) throw new ModelFailure('implementation: ' + build.output)
           report('Nuxt-build geslaagd.')
         }
         passed = true
@@ -222,13 +220,13 @@ export async function buildOnGitHub(input: {
       pending = await repairTargets(workspace, files, phaseFiles, feedback, phase)
       if (attempt < 3 && !(phase === 'tests' && /\bAssertionError\b/.test(feedback))) report('Herstelbestanden: ' + pending.map(file => file.path).join(', '))
     }
-    if (!passed) throw new Error(phase + ': ' + feedback)
+    if (!passed) throw new ModelFailure(phase + ': ' + feedback)
     feedback = phase === 'implementation' && typeof priorFailure === 'string' && priorFailure.startsWith('tests:')
       ? priorFailure : ''
   }
-  await git('add', '--', 'package.json', 'vitest.config.ts', ...(existsSync(join(workspace, 'README.md')) ? ['README.md'] : []), ...await sourcePaths(workspace))
+  await git('add', '--', 'package.json', 'vitest.config.ts', 'tsconfig.json', ...(existsSync(join(workspace, 'README.md')) ? ['README.md'] : []), ...await sourcePaths(workspace))
   const changed = (await git('diff', '--cached', '--name-only')).stdout.trim()
-  if (!changed) throw new Error('Dit ticket leverde geen codewijziging op.')
+  if (!changed) throw new ModelFailure('Dit ticket leverde geen codewijziging op.')
   await git('-c', 'user.name=Night Shift', '-c', 'user.email=nightshift@users.noreply.github.com', 'commit', '-m', 'Ticket ' + (ticketIndex + 1) + ': ' + ticket.title)
   report('Ticketbranch pushen: ' + branch)
   await push(branch)
@@ -282,7 +280,7 @@ export async function reviewExisting(workspace: string, ticketName: string, opti
     for (const file of pending) {
       const problem = problems.find(entry => entry.path === file.path)?.message ?? ''
       report('Controle bestaande code · herschrijft ' + file.path + ' · ronde ' + round + '/2.')
-      const context = await sourceContext(workspace, file.path, files, contextTokens)
+      const context = await sourceContext(workspace, file.path, files, options?.contextTokens ?? defaultContext)
       const response = await ask(
         (file.path.startsWith('tests/') ? testPrompt : implementationPrompt) + ' Dit is een controle van bestaande code. Pas het bestand aan zodat het aan de regels voldoet en behoud gedrag, exports en acceptatiecriteria. Geef alleen de volledige broncode als platte tekst, zonder uitleg.',
         ['Huidige ticket: ' + ticketName, 'Te verbeteren bestand: ' + JSON.stringify(file).slice(0, 800), 'Geplande paden: ' + files.map(entry => entry.path).join(', '), 'Gevonden probleem:\n' + problem.slice(0, 1200), context].join('\n\n'),
@@ -308,20 +306,8 @@ export async function reviewExisting(workspace: string, ticketName: string, opti
   report('Controle bestaande code · aanpassingen verbeterden de build niet en zijn teruggedraaid · ' + JSON.stringify((tests.passed ? build : tests).output.slice(0, 400)))
 }
 
-async function sourcePaths(workspace: string) {
-  const directories = ['app', 'lib', 'tests'].filter(dir => existsSync(join(workspace, dir)))
-  return (await Promise.all(directories.map(async dir =>
-    (await readdir(join(workspace, dir), { recursive: true, withFileTypes: true }))
-      .filter(entry => entry.isFile()).map(entry => join(entry.parentPath, entry.name).slice(workspace.length + 1)),
-  ))).flat().filter(allowed).sort()
-}
-
-const maxFileChars = 9000
 // Nieuwe bestanden uit een splitsing krijgen de code van het oorspronkelijke bestand als bron.
 const splitOrigins = new Map<string, { from: string; text: string }>()
-
-const implementationPrompt = 'Houd het bestand compact en onder ' + maxFileChars + ' tekens. Schrijf Nuxt 4-code in TypeScript. Schrijf elk .vue-bestand met de blokken in deze volgorde, en alleen de blokken die nodig zijn: eerst <template>, dan <script setup lang="ts">, dan <style scoped lang="scss">. <script> bevat altijd setup en <style> altijd scoped en lang="scss" (SCSS is beschikbaar, gebruik genest SCSS en geen losse CSS-bestanden). Schermen zijn pagina’s in app/pages (Nuxt file-based routing: app/pages/index.vue is /, app/pages/tasks/[id].vue is /tasks/:id). Houd pagina’s dun en zet de eigenlijke UI in componenten in app/components. app/app.vue bevat alleen <NuxtPage /> (en eventueel <NuxtLayout>) en nooit paginainhoud. Navigeer met <NuxtLink to="/pad"> of navigateTo. Eén bestand heeft één verantwoordelijkheid en blijft kort. Verplaats extra logica naar een eigen bestand in lib/ of app/composables/. In Nuxt 4 wijst ~ naar de map app/, niet naar de reporoot. Importeer bestanden uit lib/ daarom met een relatief pad zoals ../lib/task en nooit met ~/lib. Importeer ref, computed en andere Vue-functies expliciet uit "vue". Importeer alleen bestanden die bestaan of in de geplande paden staan en verzin geen modules zoals ~/types. Gebruik alleen deze pakketten: ' + availablePackages.join(', ') + '. Begin direct met de code en herhaal het bestandspad niet.'
-const testPrompt = 'Houd het bestand compact en onder ' + maxFileChars + ' tekens. Schrijf Vitest-tests voor de bestaande implementatie. De omgeving is happy-dom. describe, it, expect, vi en beforeEach zijn globaal beschikbaar. Test een Vue-component met mount uit @vue/test-utils en zet global: { stubs: { NuxtLink: true } } bij componenten die NuxtLink gebruiken. Test pagina’s niet zelf, maar de componenten en lib-functies erachter. Zet vi.mock bovenaan het bestand. Importeer code met een relatief pad zoals ../lib/task. Gebruik geen ~ of @ in imports. Gebruik alleen deze pakketten: ' + availablePackages.join(', ') + '. Begin direct met de code en herhaal het bestandspad niet.'
 
 async function sourceContext(workspace: string, target: string, plan: PlannedFile[], contextTokens: number) {
   const existing = await sourcePaths(workspace)
@@ -364,6 +350,8 @@ async function sourceContext(workspace: string, target: string, plan: PlannedFil
 }
 
 async function verify(workspace: string, phase: 'implementation' | 'tests') {
+  // Docker deelt het werkgeheugen met het model. Maak het model eerst vrij.
+  await unloadCurrent()
   const available = await exec('docker', ['image', 'inspect', image], { timeout: 15_000 }).then(() => true, () => false)
   if (!available) {
     // Install only our fixed scaffold dependencies. Generated files are mounted later.
@@ -376,10 +364,10 @@ async function verify(workspace: string, phase: 'implementation' | 'tests') {
   const container = 'nightshift-check-' + randomUUID()
   const { stdout } = await exec('docker', [
     'run', '--rm', '--name', container, '--network', 'none', '-e', 'NO_COLOR=1', '--cap-drop', 'ALL',
-    '--security-opt', 'no-new-privileges', '--pids-limit', '128', '--memory', '1536m', '--cpus', '2',
+    '--security-opt', 'no-new-privileges', '--pids-limit', '128', '--memory', '2048m', '--cpus', '2',
     '--mount', 'type=bind,src=' + workspace + ',dst=/source,readonly', image,
-    'sh', '-ec', 'cp -r /source/app /app; for dir in lib tests; do if [ -d /source/$dir ]; then cp -r /source/$dir /app; fi; done; cp /source/nuxt.config.ts /source/vitest.config.ts /app; ' +
-      (phase === 'implementation' ? 'pnpm run build' : 'pnpm test'),
+    'sh', '-ec', 'cp -r /source/app /app; for dir in lib tests; do if [ -d /source/$dir ]; then cp -r /source/$dir /app; fi; done; cp /source/nuxt.config.ts /source/vitest.config.ts /source/tsconfig.json /app; ' +
+      (phase === 'implementation' ? 'pnpm exec nuxi typecheck && pnpm run build' : 'pnpm test'),
   ], { timeout: 300_000, maxBuffer: 256_000 }).catch(async failure => {
     if (failure.killed || failure.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
       await exec('docker', ['rm', '-f', container], { timeout: 10_000 }).catch(() => {})
@@ -394,33 +382,11 @@ async function verifyAttempt(workspace: string, phase: 'implementation' | 'tests
     return { passed: true, output: await verify(workspace, phase) }
   } catch (failure) {
     const error = failure as { code?: unknown; stderr?: string; stdout?: string; message?: string }
-    if (error.code !== 1) throw failure
+    // Exitcode 1 (build, Vitest) en 2 (nuxi typecheck) zijn controlefouten. Andere codes betekenen dat Docker zelf faalt.
+    if (error.code !== 1 && error.code !== 2) throw failure
     return { passed: false, output: cleanOutput(cleanDiagnostics([error.stderr, error.stdout, error.message].filter(Boolean).join('\n'))).slice(0, 8000) }
   }
 }
-
-// Laat waarschuwingen, pnpm-regels en node_modules-stacktraces weg en begin bij de eerste echte fout.
-function cleanOutput(output: string) {
-  const noise = [/^\s*WARN\b/, /^\s+at\s.*node_modules/, /^Command failed:/, /^\s*ELIFECYCLE\b/, /^>\s+(?:@\s+)?(?:build|test)\b/, /^>\s+(?:nuxt build|vitest run\b)/]
-  const lines = output.split('\n').filter(line => !noise.some(pattern => pattern.test(line)))
-  const first = lines.findIndex(line => /\bERROR\b|\bError\b|\bFAIL\b|✗|×/.test(line))
-  return lines.slice(Math.max(first, 0)).join('\n').replace(/\n{3,}/g, '\n\n').trim()
-}
-
-// Zelfde fout = dezelfde foutkop in hetzelfde bestand, ook als regelnummers, tijden of containernamen verschillen.
-export function errorSignature(output: string) {
-  const normalize = (text: string) => text
-    .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '')
-    .replace(/\b\d{1,2}:\d{2}:\d{2}\b/g, '')
-    .replace(/\b\d+(?:\.\d+)?\s?m?s\b/g, '')
-    .replace(/\s+/g, ' ').trim()
-  const lines = output.split('\n').filter(line => !/^\s*(?:Start at|Duration)\b/.test(line) && !/^Command failed:/.test(line))
-  const headlines = [...new Set(lines.filter(line => /^\s*(?:[A-Za-z]*Error\b|ERROR\b|\[[\w:-]+\])/.test(line)).map(normalize))]
-  if (!headlines.length) return normalize(lines.join('\n')).slice(0, 600)
-  return (headlines.join(' | ') + ' @ ' + (locatedPaths(output)[0] ?? '')).slice(0, 600)
-}
-
-type PlannedFile = { path: string; purpose: string; exports: string[] }
 
 // Vraagt het model een te groot bestand te verdelen. Het oorspronkelijke pad blijft bestaan en gebruikt de nieuwe bestanden.
 export async function splitFile(workspace: string, path: string, files: PlannedFile[], options: Parameters<typeof ask>[3], report: (message: string) => void) {
@@ -489,207 +455,7 @@ async function planImplementation(
     }
     report('Bestandenplan afgekeurd · poging ' + attempt + '/3 · ' + feedback)
   }
-  throw new Error('Ongeldig bestandenplan na drie pogingen. ' + feedback)
-}
-
-const locationPattern = /(?:^|[\s('"`])(?:file:\/\/)?(?:\/app\/)?((?:app|lib|tests)\/[\w./\[\]-]+\.(?:vue|ts|css))(?:\?[^\s\]]+?)?(?::\d+|\s*\(\d+[:,])/gm
-const locatedPaths = (output: string) => Array.from(output.matchAll(locationPattern), match => match[1]!)
-
-function repairFiles(files: PlannedFile[], output: string) {
-  const mentioned = new Set(locatedPaths(output))
-  const relevant = files.filter(file => mentioned.has(file.path))
-  return relevant.length ? relevant : files
-}
-
-export function filesAt(files: PlannedFile[], paths: string[]): PlannedFile[] {
-  return [...new Set(paths)].map(path => files.find(file => file.path === path) ?? { path, purpose: 'Herstel dit bestand.', exports: [] })
-}
-
-// Een fout die in een implementatiebestand optreedt, hoort daar hersteld te worden en niet in de test.
-export async function repairTargets(workspace: string, files: PlannedFile[], phaseFiles: PlannedFile[], output: string, phase: 'implementation' | 'tests') {
-  if (phase === 'tests') {
-    const first = locatedPaths(output)[0]
-    if (first && !first.startsWith('tests/') && existsSync(join(workspace, first))) return filesAt(files, [first])
-  }
-  return repairFiles(phaseFiles, output)
-}
-
-// Haal de code uit het modelantwoord. Het model herhaalt soms de bestandskop uit de context. Dat is geen code.
-// Een .ts-bestand is pure TypeScript. Zet het model er toch een Vue-bestand in, dan blijft alleen de TypeScript over.
-export function pureTypeScript(source: string) {
-  const script = source.match(/<script\b[^>]*>([\s\S]*?)<\/script>/)
-  if (script) return script[1]!.trim() + '\n'
-  const index = source.search(/^\s*<(?:template|style)\b/m)
-  return index > 0 ? source.slice(0, index).trim() + '\n' : source
-}
-
-// Bij een snelle controle hoort bij elk bestand alleen zijn eigen melding. Meldingen over andere bestanden verwarren het model.
-export function feedbackFor(path: string, feedback: string) {
-  const own = feedback.split('\n').filter(line => line.startsWith(path + ':'))
-  return own.length ? own.join('\n') : feedback
-}
-
-export function cleanGenerated(response: string) {
-  let text = response.trim().replace(/^```[^\n]*\n([\s\S]*?)\n```$/, '$1').trim()
-  const header = /^(?:---\s*)?(?:(?:file|bestand)\s*:\s*)?(?:app|lib|tests)\/[\w./-]+\.(?:vue|ts|css)(?:\s*\([^)]*\))?\s*(?:\n|$)/i
-  for (let step = 0; step < 2 && header.test(text); step++) text = text.replace(header, '').trimStart()
-  return text
-}
-
-// Vertaal een import naar een pad in de repo. Pakketten en Nuxt-interne modules geven null.
-function localTarget(from: string, specifier: string) {
-  if (specifier.startsWith('./') || specifier.startsWith('../')) return posix.normalize(posix.join(posix.dirname(from), specifier))
-  if (/^[~@]\//.test(specifier)) return 'app/' + specifier.slice(2)
-  if (/^(?:~~|@@)\//.test(specifier)) return specifier.slice(3)
-  return null
-}
-
-function packageAllowed(specifier: string) {
-  // Nuxt-interne modules (#imports, #app) en Node-modules zijn altijd beschikbaar.
-  if (specifier.startsWith('#') || specifier.startsWith('node:') || builtinModules.includes(specifier.split('/')[0]!)) return true
-  const name = specifier.startsWith('@') ? specifier.split('/').slice(0, 2).join('/') : specifier.split('/')[0]!
-  return availablePackages.includes(name)
-}
-
-function importExists(known: Set<string>, target: string) {
-  const extension = posix.extname(target)
-  // Afbeeldingen en JSON worden hier niet gecontroleerd.
-  if (extension && !['.ts', '.vue', '.css', '.js', '.mjs'].includes(extension)) return true
-  const base = target.replace(/\.m?js$/, '')
-  return [target, base + '.ts', base + '.vue', target + '.ts', target + '.vue', target + '/index.ts', target + '/index.vue']
-    .some(candidate => known.has(candidate))
-}
-
-export async function precheck(workspace: string, written: PlannedFile[], planned: PlannedFile[]) {
-  const known = new Set([...await sourcePaths(workspace), ...planned.map(file => file.path)])
-  const problems: { path: string; message: string; size?: boolean }[] = []
-  for (const { path } of written) {
-    const destination = join(workspace, path)
-    if (!existsSync(destination)) continue
-    const source = await readFile(destination, 'utf8')
-    const fail = (message: string, size = false) => {
-      if (!problems.some(problem => problem.path === path && problem.message === path + ': ' + message)) problems.push({ path, message: path + ': ' + message, size })
-    }
-    if (path.endsWith('.ts') && /^\s*<(?:script|template|style)\b/m.test(source)) {
-      fail('bevat Vue-code (<script>, <template> of <style>). Zet Vue-code alleen in .vue-bestanden en schrijf hier pure TypeScript.')
-      continue
-    }
-    if (path.endsWith('.vue')) {
-      const count = (pattern: RegExp) => source.match(pattern)?.length ?? 0
-      if (!/<(?:template|script)[\s>]/.test(source)) fail('bevat geen <template> of <script> en begint met: ' + JSON.stringify(source.trim().slice(0, 80)) + '. Schrijf een volledig Vue-bestand dat begint met <template>.')
-      else if (count(/<style[\s>]/g) !== count(/<\/style>/g)) fail('heeft een niet-gesloten <style>. Sluit alle blokken.')
-      else if (count(/<template[\s>]/g) !== count(/<\/template>/g) || count(/<script[\s>]/g) !== count(/<\/script>/g)) fail('heeft een niet-gesloten <template> of <script>. Sluit alle blokken.')
-    }
-    if (source.length > maxFileChars) {
-      fail('is te groot (' + source.length + ' tekens, maximaal ' + maxFileChars + '). Schrijf compacter: minder helpers, geen dubbele code, geen lange commentaren. Houd alle bestaande exports.', true)
-      continue
-    }
-    if (path.endsWith('.vue')) {
-      const at = (pattern: RegExp) => source.search(pattern)
-      const order = [at(/<template[\s>]/), at(/<script[\s>]/), at(/<style[\s>]/)].filter(index => index >= 0)
-      if (order.some((index, position) => position > 0 && index < order[position - 1]!)) {
-        fail('heeft de blokken in de verkeerde volgorde. Gebruik eerst <template>, dan <script setup lang="ts">, dan <style scoped lang="scss">.')
-        continue
-      }
-      const scripts = source.match(/<script\b[^>]*>/g) ?? []
-      if (scripts.some(tag => !/\bsetup\b/.test(tag) || !/\blang=(["'])ts\1/.test(tag))) { fail('<script> moet setup en lang="ts" bevatten: <script setup lang="ts">.'); continue }
-      const styles = source.match(/<style\b[^>]*>/g) ?? []
-      if (styles.some(tag => !/\bscoped\b/.test(tag) || !/\blang=(["'])scss\1/.test(tag))) { fail('<style> moet scoped en lang="scss" hebben: <style scoped lang="scss">.'); continue }
-    }
-    if (path === 'app/app.vue' && (source.length > 1500 || !/<(?:NuxtPage|RouterView)\b/.test(source))) {
-      fail('moet een korte shell zijn met <NuxtPage />. Zet schermen en paginainhoud in app/pages/*.vue en componenten in app/components.')
-      continue
-    }
-    for (const match of source.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*)(['"])([^'"\n]+)\1/g)) {
-      const specifier = match[2]!
-      const target = localTarget(path, specifier)
-      if (target === null && !packageAllowed(specifier)) {
-        fail("import '" + specifier + "' is geen beschikbaar pakket. Gebruik alleen: " + availablePackages.join(', ') + '. Schrijf andere functionaliteit zelf.')
-      }
-      if (target !== null && !importExists(known, target)) {
-        const options = [...known].filter(file => !file.startsWith('tests/') && file !== path).slice(0, 15).join(', ')
-        fail("import '" + specifier + "' verwijst naar " + target + ', dat niet bestaat. Importeer alleen bestaande of geplande bestanden (' + (options || 'geen') + ') en definieer ontbrekende types in dit bestand. Gebruik een relatief pad vanaf dit bestand.')
-      }
-    }
-    for (const missing of await missingNamedImports(workspace, path, source)) fail(missing)
-  }
-  return problems
-}
-
-// Controleert of benoemde imports uit lokale .ts-bestanden daar ook echt geëxporteerd worden.
-async function missingNamedImports(workspace: string, path: string, source: string) {
-  const messages: string[] = []
-  for (const match of source.matchAll(/\bimport\s+(?:type\s+)?(?:[\w$]+\s*,\s*)?\{([^}]*)\}\s*from\s*(['"])([^'"\n]+)\2/g)) {
-    const target = localTarget(path, match[3]!)
-    if (target === null) continue
-    const base = target.replace(/\.(?:m?js|ts)$/, '')
-    const file = [base + '.ts', base + '/index.ts'].find(candidate => existsSync(join(workspace, candidate)))
-    if (!file) continue
-    const text = await readFile(join(workspace, file), 'utf8')
-    if (/\bexport\s*\*\s*from\b/.test(text)) continue
-    const exported = new Set<string>()
-    for (const found of text.matchAll(/\bexport\s+(?:declare\s+)?(?:async\s+)?(?:const|let|var|function\*?|class|type|interface|enum)\s+([A-Za-z_$][\w$]*)/g)) exported.add(found[1]!)
-    for (const found of text.matchAll(/\bexport\s*\{([^}]*)\}/g)) {
-      for (const part of found[1]!.split(',')) { const name = part.trim().split(/\s+as\s+/).pop()?.trim(); if (name) exported.add(name) }
-    }
-    const wanted = match[1]!.split(',').map(part => part.trim().replace(/^type\s+/, '').split(/\s+as\s+/)[0]!.trim()).filter(Boolean)
-    const absent = wanted.filter(name => !exported.has(name))
-    if (absent.length) {
-      messages.push("'" + match[3] + "' exporteert " + absent.join(', ') + ' niet. Dit bestand exporteert: ' + ([...exported].join(', ') || 'niets') + '. Gebruik alleen die namen.')
-    }
-  }
-  return messages
-}
-
-export async function fixRootLibImports(workspace: string, files: PlannedFile[], report: (message: string) => void) {
-  const present = new Set(await sourcePaths(workspace))
-  let changed = false
-  for (const { path } of files) {
-    if (!/\.(ts|vue)$/.test(path) || !present.has(path)) continue
-    const destination = join(workspace, path)
-    const source = await readFile(destination, 'utf8')
-    const fixed = (path.startsWith('app/') ? source.replace(/(\bfrom\s*|^\s*import\s*)(['"])([~@]\/lib\/[\w./-]+)\2/gm,
-      (original, prefix: string, quote: string, specifier: string) => {
-        const rootPath = specifier.slice(2)
-        if (!/^lib\/(?:[\w-]+\/)*[\w.-]+$/.test(rootPath)) return original
-        const candidates = [rootPath, rootPath + '.ts', rootPath + '/index.ts']
-        if (candidates.some(file => present.has('app/' + file)) || !candidates.some(file => present.has(file))) return original
-        const local = relative(dirname(path), rootPath)
-        return prefix + quote + (local.startsWith('.') ? local : './' + local) + quote
-      }) : source).replace(/(\bfrom\s*|^\s*import\s*)(['"])(\.\.?\/[\w./\[\]-]+)\2/gm,
-      (original, prefix: string, quote: string, specifier: string) => {
-        // Het model telt soms één map te veel of te weinig in een relatief pad. Herstel het als er één duidelijke kandidaat is.
-        if (importExists(present, localTarget(path, specifier)!)) return original
-        const tail = specifier.replace(/^(?:\.\.?\/)+/, '').replace(/\.(?:m?js|ts)$/, '')
-        const matches = [...present].filter(file => !file.startsWith('tests/') && file !== path && file.replace(/\.ts$/, '').endsWith(tail) && (file.replace(/\.ts$/, '') === tail || file.replace(/\.ts$/, '').endsWith('/' + tail)))
-        if (matches.length !== 1) return original
-        const local = relative(dirname(path), matches[0]!.replace(/\.ts$/, ''))
-        return prefix + quote + (local.startsWith('.') ? local : './' + local) + quote
-      })
-    if (fixed === source) continue
-    await writeFile(destination, fixed)
-    report('Import naar lib/ aan de reporoot gecorrigeerd in ' + path + '.')
-    changed = true
-  }
-  return changed
-}
-
-function cleanDiagnostics(output: string) {
-  return output.replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '')
-}
-
-async function assertionSources(workspace: string, files: PlannedFile[], output: string) {
-  const candidates = files.filter(file => !file.path.startsWith('tests/'))
-  const testPaths = (await sourcePaths(workspace)).filter(path => path.startsWith('tests/') && output.includes(path))
-  const imported = new Set<string>()
-  for (const path of testPaths) {
-    const text = await readFile(join(workspace, path), 'utf8')
-    for (const match of text.matchAll(/\bfrom\s*['"](\.[^'"]+)['"]/g)) {
-      if (match[1]) imported.add(posix.normalize(posix.join(posix.dirname(path), match[1])))
-    }
-  }
-  return candidates.filter(({ path }) => [...imported].some(specifier =>
-    [specifier, specifier + '.ts', specifier + '/index.ts', specifier.replace(/\.js$/, '.ts')].includes(path)))
+  throw new ModelFailure('Ongeldig bestandenplan na drie pogingen. ' + feedback)
 }
 
 // Bestaande repo's kregen eerder npm-instructies. Werk die bij zodat de README bij de pakketmanager past.

@@ -1,4 +1,4 @@
-import { buildOnGitHub } from './github-build.ts'
+import { runTicketLadder } from './ticket-ladder.ts'
 import { execFile } from 'node:child_process'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { resolve, join } from 'node:path'
@@ -26,6 +26,8 @@ export async function executeTicket() {
   const report = (message: string) => activity(trace.agent, projectId, message)
   let workspace: string | null = null
   let status = 'failed'
+  let attempts: unknown[] = []
+  let solvedStep: number | null = null
   let result = 'Onbekende fout.'
   report('Ticket opgepakt.')
   try {
@@ -34,10 +36,12 @@ export async function executeTicket() {
     const target = db.prepare('SELECT name, description, repo FROM github_builds WHERE build_id = ?').get(run.build_id) as
       {name: string; description: string; repo: string | null} | undefined
     if (target) {
-      const delivery = await buildOnGitHub({buildId: String(run.build_id), projectId, ticketIndex: index, brief: String(run.brief), tickets, target})
+      const delivery = await runTicketLadder({buildId: String(run.build_id), projectId, ticketIndex: index, brief: String(run.brief), tickets, target})
       workspace = delivery.workspace
       result = delivery.result
-      status = 'review'
+      status = delivery.status
+      attempts = delivery.attempts
+      solvedStep = delivery.solvedStep
     } else {
       const root = resolve('.night-shift', 'workspaces')
       workspace = join(root, String(run.build_id), 'ticket-' + (index + 1))
@@ -104,15 +108,22 @@ export async function executeTicket() {
   }
 
   transaction(() => {
-    db.prepare('UPDATE ticket_runs SET status = ?, workspace = ?, result = ? WHERE id = ?')
-      .run(status, workspace, result, id)
-    if (status === 'failed') {
+    db.prepare('UPDATE ticket_runs SET status = ?, workspace = ?, result = ?, attempts = ?, solved_step = ? WHERE id = ?')
+      .run(status, workspace, result, attempts.length ? JSON.stringify(attempts) : null, solvedStep, id)
+    // Een ticket dat een mens nodig heeft houdt de nacht niet tegen. Bij een infrastructuurfout wacht de rest ook op die oplossing.
+    if (status === 'failed' || status === 'blocked-infra') {
       const paused = db.prepare("DELETE FROM ticket_runs WHERE build_id = ? AND status = 'queued'").run(run.build_id)
       if (paused.changes) log(projectId, 'Wachtrij gepauzeerd na een fout. Openstaande tickets kunnen opnieuw worden gestart.')
     }
-    log(projectId, status === 'review' ? 'Developer leverde een module en geslaagde tests op voor review.' : 'Ticketuitvoering mislukt. Bekijk het ticket voor details.')
+    const steps = (attempts as { step: number; model: string }[])
+    const solvedBy = solvedStep ? steps.find(attempt => attempt.step === solvedStep) : undefined
+    log(projectId, status === 'review'
+      ? 'Developer leverde een module en geslaagde tests op voor review' + (solvedBy ? ' (stap ' + solvedBy.step + ': ' + solvedBy.model + ').' : '.')
+      : status === 'needs-human' ? 'Geen enkele stap van de modelladder loste het ticket op. Het heeft een mens nodig.'
+        : status === 'blocked-infra' ? 'Het ticket is geblokkeerd door een infrastructuurfout (Ollama, Docker of Git). De wachtrij is gepauzeerd.'
+          : 'Ticketuitvoering mislukt. Bekijk het ticket voor details.')
   })
-  report(status === 'review' ? 'Tests geslaagd. Ticket staat in Review.' : 'Ticketuitvoering mislukt. ' + JSON.stringify(result.slice(0, 1000)))
+  report(status === 'review' ? 'Tests geslaagd. Ticket staat in Review.' : 'Ticketuitvoering ' + status + '. ' + JSON.stringify(result.slice(0, 1000)))
   return true
 }
 

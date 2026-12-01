@@ -1,0 +1,236 @@
+import { existsSync } from 'node:fs'
+import { readFile, readdir, writeFile } from 'node:fs/promises'
+import { builtinModules } from 'node:module'
+import { dirname, join, relative, posix } from 'node:path'
+import { allowed, availablePackages, maxFileChars, type PlannedFile } from './build-config.ts'
+
+// Controles en herstelhulp op bestanden. Geen model, Docker of Git.
+export async function sourcePaths(workspace: string) {
+  const directories = ['app', 'lib', 'tests'].filter(dir => existsSync(join(workspace, dir)))
+  return (await Promise.all(directories.map(async dir =>
+    (await readdir(join(workspace, dir), { recursive: true, withFileTypes: true }))
+      .filter(entry => entry.isFile()).map(entry => join(entry.parentPath, entry.name).slice(workspace.length + 1)),
+  ))).flat().filter(allowed).sort()
+}
+
+// Laat waarschuwingen, pnpm-regels en node_modules-stacktraces weg en begin bij de eerste echte fout.
+export function cleanOutput(output: string) {
+  const noise = [/^\[Vue\] Resolve plugin path failed/, /^\s*code: 'ERR_PACKAGE_PATH_NOT_EXPORTED'/, /UNDICI-EHPA|--trace-warnings/, /^\s*WARN\b/, /^\s+at\s.*node_modules/, /^Command failed:/, /^\s*ELIFECYCLE\b/, /^>\s+(?:@\s+)?(?:build|test)\b/, /^>\s+(?:nuxt build|vitest run\b)/]
+  const lines = output.split('\n').filter(line => !noise.some(pattern => pattern.test(line)))
+  const first = lines.findIndex(line => /\bERROR\b|\bError\b|\bFAIL\b|✗|×|\berror TS\d+/.test(line))
+  return lines.slice(Math.max(first, 0)).join('\n').replace(/\n{3,}/g, '\n\n').trim()
+}
+
+// Zelfde fout = dezelfde foutkop in hetzelfde bestand, ook als regelnummers, tijden of containernamen verschillen.
+export function errorSignature(output: string) {
+  const normalize = (text: string) => text
+    .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '')
+    .replace(/\b\d{1,2}:\d{2}:\d{2}\b/g, '')
+    .replace(/\b\d+(?:\.\d+)?\s?m?s\b/g, '')
+    .replace(/\s+/g, ' ').trim()
+  const lines = output.split('\n').filter(line => !/^\s*(?:Start at|Duration)\b/.test(line) && !/^Command failed:/.test(line))
+  const headlines = [...new Set(lines.filter(line => /^\s*(?:[A-Za-z]*Error\b|ERROR\b|\[[\w:-]+\])/.test(line)).map(normalize))]
+  if (!headlines.length) return normalize(lines.join('\n')).slice(0, 600)
+  return (headlines.join(' | ') + ' @ ' + (locatedPaths(output)[0] ?? '')).slice(0, 600)
+}
+
+export const locationPattern = /(?:^|[\s('"`])(?:file:\/\/)?(?:\/app\/)?((?:app|lib|tests)\/[\w./\[\]-]+\.(?:vue|ts|css))(?:\?[^\s\]]+?)?(?::\d+|\s*\(\d+[:,])/gm
+
+export const locatedPaths = (output: string) => Array.from(output.matchAll(locationPattern), match => match[1]!)
+
+export function repairFiles(files: PlannedFile[], output: string) {
+  const mentioned = new Set(locatedPaths(output))
+  const relevant = files.filter(file => mentioned.has(file.path))
+  return relevant.length ? relevant : files
+}
+
+export function filesAt(files: PlannedFile[], paths: string[]): PlannedFile[] {
+  return [...new Set(paths)].map(path => files.find(file => file.path === path) ?? { path, purpose: 'Herstel dit bestand.', exports: [] })
+}
+
+// Een fout die in een implementatiebestand optreedt, hoort daar hersteld te worden en niet in de test.
+export async function repairTargets(workspace: string, files: PlannedFile[], phaseFiles: PlannedFile[], output: string, phase: 'implementation' | 'tests') {
+  if (phase === 'tests') {
+    const first = locatedPaths(output)[0]
+    if (first && !first.startsWith('tests/') && existsSync(join(workspace, first))) return filesAt(files, [first])
+  }
+  return repairFiles(phaseFiles, output)
+}
+
+// Haal de code uit het modelantwoord. Het model herhaalt soms de bestandskop uit de context. Dat is geen code.
+// Een .ts-bestand is pure TypeScript. Zet het model er toch een Vue-bestand in, dan blijft alleen de TypeScript over.
+export function pureTypeScript(source: string) {
+  const script = source.match(/<script\b[^>]*>([\s\S]*?)<\/script>/)
+  if (script) return script[1]!.trim() + '\n'
+  const index = source.search(/^\s*<(?:template|style)\b/m)
+  return index > 0 ? source.slice(0, index).trim() + '\n' : source
+}
+
+// Bij een snelle controle hoort bij elk bestand alleen zijn eigen melding. Meldingen over andere bestanden verwarren het model.
+export function feedbackFor(path: string, feedback: string) {
+  const own = feedback.split('\n').filter(line => line.startsWith(path + ':'))
+  return own.length ? own.join('\n') : feedback
+}
+
+export function cleanGenerated(response: string) {
+  let text = response.trim().replace(/^```[^\n]*\n([\s\S]*?)\n```$/, '$1').trim()
+  const header = /^(?:---\s*)?(?:(?:file|bestand)\s*:\s*)?(?:app|lib|tests)\/[\w./-]+\.(?:vue|ts|css)(?:\s*\([^)]*\))?\s*(?:\n|$)/i
+  for (let step = 0; step < 2 && header.test(text); step++) text = text.replace(header, '').trimStart()
+  return text
+}
+
+// Vertaal een import naar een pad in de repo. Pakketten en Nuxt-interne modules geven null.
+export function localTarget(from: string, specifier: string) {
+  if (specifier.startsWith('./') || specifier.startsWith('../')) return posix.normalize(posix.join(posix.dirname(from), specifier))
+  if (/^[~@]\//.test(specifier)) return 'app/' + specifier.slice(2)
+  if (/^(?:~~|@@)\//.test(specifier)) return specifier.slice(3)
+  return null
+}
+
+export function packageAllowed(specifier: string) {
+  // Nuxt-interne modules (#imports, #app) en Node-modules zijn altijd beschikbaar.
+  if (specifier.startsWith('#') || specifier.startsWith('node:') || builtinModules.includes(specifier.split('/')[0]!)) return true
+  const name = specifier.startsWith('@') ? specifier.split('/').slice(0, 2).join('/') : specifier.split('/')[0]!
+  return availablePackages.includes(name)
+}
+
+export function importExists(known: Set<string>, target: string) {
+  const extension = posix.extname(target)
+  // Afbeeldingen en JSON worden hier niet gecontroleerd.
+  if (extension && !['.ts', '.vue', '.css', '.js', '.mjs'].includes(extension)) return true
+  const base = target.replace(/\.m?js$/, '')
+  return [target, base + '.ts', base + '.vue', target + '.ts', target + '.vue', target + '/index.ts', target + '/index.vue']
+    .some(candidate => known.has(candidate))
+}
+
+export async function precheck(workspace: string, written: PlannedFile[], planned: PlannedFile[]) {
+  const known = new Set([...await sourcePaths(workspace), ...planned.map(file => file.path)])
+  const problems: { path: string; message: string; size?: boolean }[] = []
+  for (const { path } of written) {
+    const destination = join(workspace, path)
+    if (!existsSync(destination)) continue
+    const source = await readFile(destination, 'utf8')
+    const fail = (message: string, size = false) => {
+      if (!problems.some(problem => problem.path === path && problem.message === path + ': ' + message)) problems.push({ path, message: path + ': ' + message, size })
+    }
+    if (path.endsWith('.ts') && /^\s*<(?:script|template|style)\b/m.test(source)) {
+      fail('bevat Vue-code (<script>, <template> of <style>). Zet Vue-code alleen in .vue-bestanden en schrijf hier pure TypeScript.')
+      continue
+    }
+    if (path.endsWith('.vue')) {
+      const count = (pattern: RegExp) => source.match(pattern)?.length ?? 0
+      if (!/<(?:template|script)[\s>]/.test(source)) fail('bevat geen <template> of <script> en begint met: ' + JSON.stringify(source.trim().slice(0, 80)) + '. Schrijf een volledig Vue-bestand dat begint met <template>.')
+      else if (count(/<style[\s>]/g) !== count(/<\/style>/g)) fail('heeft een niet-gesloten <style>. Sluit alle blokken.')
+      else if (count(/<template[\s>]/g) !== count(/<\/template>/g) || count(/<script[\s>]/g) !== count(/<\/script>/g)) fail('heeft een niet-gesloten <template> of <script>. Sluit alle blokken.')
+    }
+    if (source.length > maxFileChars) {
+      fail('is te groot (' + source.length + ' tekens, maximaal ' + maxFileChars + '). Schrijf compacter: minder helpers, geen dubbele code, geen lange commentaren. Houd alle bestaande exports.', true)
+      continue
+    }
+    if (path.endsWith('.vue')) {
+      const at = (pattern: RegExp) => source.search(pattern)
+      const order = [at(/<template[\s>]/), at(/<script[\s>]/), at(/<style[\s>]/)].filter(index => index >= 0)
+      if (order.some((index, position) => position > 0 && index < order[position - 1]!)) {
+        fail('heeft de blokken in de verkeerde volgorde. Gebruik eerst <template>, dan <script setup lang="ts">, dan <style scoped lang="scss">.')
+        continue
+      }
+      const scripts = source.match(/<script\b[^>]*>/g) ?? []
+      if (scripts.some(tag => !/\bsetup\b/.test(tag) || !/\blang=(["'])ts\1/.test(tag))) { fail('<script> moet setup en lang="ts" bevatten: <script setup lang="ts">.'); continue }
+      const styles = source.match(/<style\b[^>]*>/g) ?? []
+      if (styles.some(tag => !/\bscoped\b/.test(tag) || !/\blang=(["'])scss\1/.test(tag))) { fail('<style> moet scoped en lang="scss" hebben: <style scoped lang="scss">.'); continue }
+    }
+    if (path === 'app/app.vue' && (source.length > 1500 || !/<(?:NuxtPage|RouterView)\b/.test(source))) {
+      fail('moet een korte shell zijn met <NuxtPage />. Zet schermen en paginainhoud in app/pages/*.vue en componenten in app/components.')
+      continue
+    }
+    for (const match of source.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*)(['"])([^'"\n]+)\1/g)) {
+      const specifier = match[2]!
+      const target = localTarget(path, specifier)
+      if (target === null && !packageAllowed(specifier)) {
+        fail("import '" + specifier + "' is geen beschikbaar pakket. Gebruik alleen: " + availablePackages.join(', ') + '. Schrijf andere functionaliteit zelf.')
+      }
+      if (target !== null && !importExists(known, target)) {
+        const options = [...known].filter(file => !file.startsWith('tests/') && file !== path).slice(0, 15).join(', ')
+        fail("import '" + specifier + "' verwijst naar " + target + ', dat niet bestaat. Importeer alleen bestaande of geplande bestanden (' + (options || 'geen') + ') en definieer ontbrekende types in dit bestand. Gebruik een relatief pad vanaf dit bestand.')
+      }
+    }
+    for (const missing of await missingNamedImports(workspace, path, source)) fail(missing)
+  }
+  return problems
+}
+
+// Controleert of benoemde imports uit lokale .ts-bestanden daar ook echt geëxporteerd worden.
+export async function missingNamedImports(workspace: string, path: string, source: string) {
+  const messages: string[] = []
+  for (const match of source.matchAll(/\bimport\s+(?:type\s+)?(?:[\w$]+\s*,\s*)?\{([^}]*)\}\s*from\s*(['"])([^'"\n]+)\2/g)) {
+    const target = localTarget(path, match[3]!)
+    if (target === null) continue
+    const base = target.replace(/\.(?:m?js|ts)$/, '')
+    const file = [base + '.ts', base + '/index.ts'].find(candidate => existsSync(join(workspace, candidate)))
+    if (!file) continue
+    const text = await readFile(join(workspace, file), 'utf8')
+    if (/\bexport\s*\*\s*from\b/.test(text)) continue
+    const exported = new Set<string>()
+    for (const found of text.matchAll(/\bexport\s+(?:declare\s+)?(?:async\s+)?(?:const|let|var|function\*?|class|type|interface|enum)\s+([A-Za-z_$][\w$]*)/g)) exported.add(found[1]!)
+    for (const found of text.matchAll(/\bexport\s*\{([^}]*)\}/g)) {
+      for (const part of found[1]!.split(',')) { const name = part.trim().split(/\s+as\s+/).pop()?.trim(); if (name) exported.add(name) }
+    }
+    const wanted = match[1]!.split(',').map(part => part.trim().replace(/^type\s+/, '').split(/\s+as\s+/)[0]!.trim()).filter(Boolean)
+    const absent = wanted.filter(name => !exported.has(name))
+    if (absent.length) {
+      messages.push("'" + match[3] + "' exporteert " + absent.join(', ') + ' niet. Dit bestand exporteert: ' + ([...exported].join(', ') || 'niets') + '. Gebruik alleen die namen.')
+    }
+  }
+  return messages
+}
+
+export async function fixRootLibImports(workspace: string, files: PlannedFile[], report: (message: string) => void) {
+  const present = new Set(await sourcePaths(workspace))
+  let changed = false
+  for (const { path } of files) {
+    if (!/\.(ts|vue)$/.test(path) || !present.has(path)) continue
+    const destination = join(workspace, path)
+    const source = await readFile(destination, 'utf8')
+    const fixed = (path.startsWith('app/') ? source.replace(/(\bfrom\s*|^\s*import\s*)(['"])([~@]\/lib\/[\w./-]+)\2/gm,
+      (original, prefix: string, quote: string, specifier: string) => {
+        const rootPath = specifier.slice(2)
+        if (!/^lib\/(?:[\w-]+\/)*[\w.-]+$/.test(rootPath)) return original
+        const candidates = [rootPath, rootPath + '.ts', rootPath + '/index.ts']
+        if (candidates.some(file => present.has('app/' + file)) || !candidates.some(file => present.has(file))) return original
+        const local = relative(dirname(path), rootPath)
+        return prefix + quote + (local.startsWith('.') ? local : './' + local) + quote
+      }) : source).replace(/(\bfrom\s*|^\s*import\s*)(['"])(\.\.?\/[\w./\[\]-]+)\2/gm,
+      (original, prefix: string, quote: string, specifier: string) => {
+        // Het model telt soms één map te veel of te weinig in een relatief pad. Herstel het als er één duidelijke kandidaat is.
+        if (importExists(present, localTarget(path, specifier)!)) return original
+        const tail = specifier.replace(/^(?:\.\.?\/)+/, '').replace(/\.(?:m?js|ts)$/, '')
+        const matches = [...present].filter(file => !file.startsWith('tests/') && file !== path && file.replace(/\.ts$/, '').endsWith(tail) && (file.replace(/\.ts$/, '') === tail || file.replace(/\.ts$/, '').endsWith('/' + tail)))
+        if (matches.length !== 1) return original
+        const local = relative(dirname(path), matches[0]!.replace(/\.ts$/, ''))
+        return prefix + quote + (local.startsWith('.') ? local : './' + local) + quote
+      })
+    if (fixed === source) continue
+    await writeFile(destination, fixed)
+    report('Import naar lib/ aan de reporoot gecorrigeerd in ' + path + '.')
+    changed = true
+  }
+  return changed
+}
+
+export function cleanDiagnostics(output: string) {
+  return output.replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '')
+}
+
+export async function assertionSources(workspace: string, files: PlannedFile[], output: string) {
+  const candidates = files.filter(file => !file.path.startsWith('tests/'))
+  const testPaths = (await sourcePaths(workspace)).filter(path => path.startsWith('tests/') && output.includes(path))
+  const imported = new Set<string>()
+  for (const path of testPaths) {
+    const text = await readFile(join(workspace, path), 'utf8')
+    for (const match of text.matchAll(/\bfrom\s*['"](\.[^'"]+)['"]/g)) {
+      if (match[1]) imported.add(posix.normalize(posix.join(posix.dirname(path), match[1])))
+    }
+  }
+  return candidates.filter(({ path }) => [...imported].some(specifier =>
+    [specifier, specifier + '.ts', specifier + '/index.ts', specifier.replace(/\.js$/, '.ts')].includes(path)))
+}

@@ -3,7 +3,8 @@ import { activity } from './shared/activity.ts'
 import { hasBriefBody } from './shared/brief.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import { db, log, transaction } from './shared/db.ts'
-import { ask } from './shared/model.ts'
+import { ask, unloadCurrent } from './shared/model.ts'
+import { gpuLimit, installGpuSafety } from './shared/gpu-limit.ts'
 
 const ticketSchema = {
   type: 'array', minItems: 1, maxItems: 30,
@@ -54,6 +55,9 @@ async function plan(build: { id: string; project_id: string; brief: string }) {
 if (process.argv.includes('--retry-failed')) {
   db.prepare("UPDATE builds SET status = 'queued', error = NULL WHERE status = 'failed'").run()
 }
+// De GPU-limiet gaat bij elk einde van de worker terug naar de macOS-standaard. Een crash van een vorige run herstellen we nu.
+await gpuLimit.resetIfStale()
+installGpuSafety(gpuLimit, process, undefined, unloadCurrent)
 let stopping = false
 process.on('SIGINT', () => { stopping = true })
 process.on('SIGTERM', () => { stopping = true })

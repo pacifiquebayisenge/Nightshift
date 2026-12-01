@@ -1,0 +1,13 @@
+{
+  "ladder": {
+    "retriesPerStep": 0,
+    "infraRetryPauseSeconds": 60,
+    "steps": [
+      { "model": "qwen3.5:9b", "contextTokens": 8192, "raisedGpuLimit": false },
+      { "model": "gemma4:12b-mlx", "contextTokens": 8192, "raisedGpuLimit": false },
+      { "model": "gemma4:12b-mlx", "contextTokens": 32768, "raisedGpuLimit": true },
+      { "model": "gemma4:12b-mxfp8", "contextTokens": 16384, "raisedGpuLimit": true }
+    ]
+  },
+  "gpuLimit": { "enabled": true, "limitMb": 15360 }
+}

@@ -8,7 +8,8 @@
   "scripts": {
     "dev": "nuxt dev --host 127.0.0.1 --port 1997",
     "build": "nuxt build",
-    "worker": "node worker.ts"
+    "worker": "node worker.ts",
+    "test": "vitest run"
   },
   "dependencies": {
     "@lucide/vue": "^1.84.0",
@@ -19,7 +20,8 @@
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",
     "daisyui": "^5.8.3",
-    "tailwindcss": "^4.3.5"
+    "tailwindcss": "^4.3.5",
+    "vitest": "4.1.0"
   },
   "packageManager": "pnpm@10.34.9"
 }

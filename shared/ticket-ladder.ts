@@ -1,0 +1,48 @@
+import { execFile } from 'node:child_process'
+import { resolve } from 'node:path'
+import { promisify } from 'node:util'
+import { setTimeout as delay } from 'node:timers/promises'
+import { activity } from './activity.ts'
+import { loadConfig } from './config.ts'
+import { runLadder, type AttemptRecord, type Outcome } from './escalation.ts'
+import { buildOnGitHub } from './github-build.ts'
+import { gpuLimit } from './gpu-limit.ts'
+import { unloadCurrent } from './model.ts'
+
+const exec = promisify(execFile)
+
+type Ticket = Parameters<typeof buildOnGitHub>[0]
+
+// De wijzigingen van de mislukte poging: ook nieuwe bestanden, begrensd zodat ze in het contextvenster passen.
+export async function attemptDiff(workspace: string) {
+  const git = (...args: string[]) => exec('git', ['-C', workspace, ...args], { maxBuffer: 2_000_000 })
+  await git('add', '-A', '--', 'app', 'lib', 'tests').catch(() => undefined)
+  const { stdout } = await git('diff', '--cached', '--no-color').catch(() => ({ stdout: '' }))
+  await git('reset', '-q').catch(() => undefined)
+  return stdout.slice(0, 20_000)
+}
+
+export function summarize(attempts: AttemptRecord[]) {
+  return attempts.map(attempt => 'Stap ' + attempt.step + ' · ' + attempt.model + ' · num_ctx ' + attempt.contextTokens
+    + (attempt.raisedGpuLimit ? ' · GPU-limiet verhoogd' : '') + ': ' + (attempt.ok ? 'geslaagd' : 'mislukt (' + (attempt.kind ?? 'model') + ')')).join('\n')
+}
+
+// Eén ticket door de modelladder. De ladder en de GPU-limiet staan in nightshift.config.json.
+export async function runTicketLadder(input: Omit<Ticket, 'step' | 'previous'>) {
+  const config = loadConfig()
+  const workspace = resolve('.night-shift', 'github', input.buildId)
+  const report = (message: string) => activity('Developer', input.projectId, 'Ticket ' + (input.ticketIndex + 1) + ' · ' + message)
+  const outcome = await runLadder({
+    steps: config.ladder.steps,
+    retriesPerStep: config.ladder.retriesPerStep,
+    infraPauseMs: config.ladder.infraRetryPauseSeconds * 1000,
+    attempt: ({ step, previous }) => buildOnGitHub({ ...input, step, previous }),
+    diff: () => attemptDiff(workspace),
+    gpu: gpuLimit,
+    unload: unloadCurrent,
+    sleep: ms => delay(ms),
+    log: report,
+  })
+  const text = outcome.status === 'review' ? outcome.result : summarize(outcome.attempts) + '\n\n' + outcome.result
+  return { ...outcome, workspace: outcome.last?.workspace ?? workspace, result: text.slice(-8000) } satisfies Outcome & { workspace: string }
+}

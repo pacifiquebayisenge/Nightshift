@@ -16,7 +16,7 @@ type Project = ProjectSummary & {
     brief: string
     error: string | null
     github: { name: string; repo: string | null; pr: string | null } | null
-    runs: { ticket_index: number; status: string; workspace: string | null; result: string | null }[]
+    runs: { ticket_index: number; status: string; workspace: string | null; result: string | null; attempts: string | null; solved_step: number | null }[]
     tickets: { title: string; criteria: string[] }[]
   }
 }
@@ -144,6 +144,17 @@ function ticketsIn(column: string) {
     const stage = run?.status === 'done' ? 'done' : run?.status === 'review' ? 'review' : run?.status === 'running' ? 'doing' : 'todo'
     return { ...ticket, index, run, stage }
   }).filter(ticket => ticket.stage === column) ?? []
+}
+
+// Statussen waarbij het ticket opnieuw gestart mag worden.
+const restartable = ['failed', 'needs-human', 'blocked-infra']
+
+// Welke stap van de modelladder loste het ticket op, of hoeveel stappen faalden.
+function ladderNote(run?: { attempts: string | null; solved_step: number | null }) {
+  if (!run?.attempts) return ''
+  const attempts = JSON.parse(run.attempts) as { step: number; model: string; contextTokens: number }[]
+  const solved = attempts.find(attempt => attempt.step === run.solved_step)
+  return solved ? 'Opgelost met stap ' + solved.step + ': ' + solved.model + ' (num_ctx ' + solved.contextTokens + ')' : attempts.length + ' poging(en) mislukt'
 }
 
 const openTicketCount = computed(() => ticketsIn('todo').length)
@@ -316,13 +327,16 @@ onUnmounted(() => clearInterval(poll))
                   </div>
                   <p v-else-if="ticket.run?.status === 'queued'" class="ticket-activity" role="status">Wacht op Developer</p>
                   <p v-else-if="ticket.run?.status === 'failed'" class="ticket-activity" role="status">Uitvoering mislukt</p>
+                  <p v-else-if="ticket.run?.status === 'needs-human'" class="ticket-activity" role="status">Heeft een mens nodig · {{ ladderNote(ticket.run) }}</p>
+                  <p v-else-if="ticket.run?.status === 'blocked-infra'" class="ticket-activity" role="status">Geblokkeerd door infrastructuur (Ollama, Docker of Git)</p>
+                  <p v-else-if="ticket.run?.solved_step" class="ticket-activity" role="status">{{ ladderNote(ticket.run) }}</p>
                   <details>
                     <summary>{{ ticket.title }}</summary>
                     <p>Acceptatiecriteria</p>
                     <ul><li v-for="(criterion, number) in ticket.criteria" :key="number">{{ criterion }}</li></ul>
                     <p v-if="ticket.run?.workspace" class="break-all">{{ ticket.run.workspace }}</p>
                     <pre v-if="ticket.run?.result" class="max-h-48 overflow-auto whitespace-pre-wrap text-xs">{{ ticket.run.result }}</pre>
-                    <button v-if="selected.build.github && (!ticket.run || ticket.run.status === 'failed')" class="btn btn-sm tactile mint"
+                    <button v-if="selected.build.github && (!ticket.run || restartable.includes(ticket.run.status))" class="btn btn-sm tactile mint"
                       :disabled="busy || activeTicket || !!ticketEdit" @click="ticketAction('execute-ticket', ticket.index)">
                       {{ ticket.run ? 'Opnieuw uitvoeren' : 'Voer ticket uit' }}
                     </button>

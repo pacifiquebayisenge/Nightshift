@@ -33,7 +33,11 @@ door de worker te starten met `pnpm worker --retry-failed`.
 | `OLLAMA_URL` | `http://127.0.0.1:11434` |
 | `OLLAMA_MODEL` | `qwen3.5:9b` |
 | `NIGHT_SHIFT_DB` | `.night-shift/project.sqlite` |
-| `NIGHTSHIFT_CONTEXT_TOKENS` | `16384` |
+| `NIGHTSHIFT_CONTEXT_TOKENS` | `16384` (chat en planner; de ladder gebruikt eigen waarden) |
+| `NIGHTSHIFT_CONFIG` | `nightshift.config.json` |
+| `NIGHTSHIFT_GPU_LIMIT` | `off` schakelt de GPU-limiet uit |
+
+Night Shift draait op `http://127.0.0.1:1997`. Gegenereerde Nuxt-apps gebruiken poort 3000.
 
 Deze versie is bedoeld voor lokaal gebruik op loopback.
 
@@ -80,3 +84,84 @@ pnpm dev
 
 De Developer gebruikt hetzelfde lokale Ollama-model voor bouwen en herstel.
 De standaard is `qwen3.5:9b`. Stel `OLLAMA_MODEL` in om dit te wijzigen.
+
+## Modelladder en GPU-limiet
+
+Elk ticket begint op stap 1 van de ladder. Een stap slaagt pas als de checks in
+Docker slagen: `pnpm exec nuxi typecheck`, `pnpm run build` en `pnpm test`
+(Vitest). De dependencies zitten vast in de Docker-image, dus er is geen
+`pnpm install` per ticket. Faalt een stap, dan gaat het ticket naar de volgende
+met het ticket, de bestanden, de **diff van de mislukte poging** en de exacte
+checkuitvoer, met de opdracht de oorzaak te herstellen.
+
+Je Mac met 18 GB geheugen laat standaard ongeveer 12 GB aan de GPU. De ladder
+staat in `nightshift.config.json`:
+
+| Stap | Model | `num_ctx` | GPU-limiet |
+| --- | --- | --- | --- |
+| 1 | `qwen3.5:9b` | 8192 | standaard |
+| 2 | `gemma4:12b-mlx` | 8192 | standaard |
+| 3 | `gemma4:12b-mlx` | 32768 | verhoogd |
+| 4 | `gemma4:12b-mxfp8` | 16384 | verhoogd |
+
+Wijzig modellen of volgorde in dat bestand, zonder de code aan te raken. Voor
+een andere machine (bijvoorbeeld de NUC met Linux) wijs je met
+`NIGHTSHIFT_CONFIG=pad/naar/nuc.json` naar een ander bestand. Met
+`retriesPerStep` kun je extra pogingen op dezelfde stap toestaan en
+`infraRetryPauseSeconds` bepaalt de pauze na een infrastructuurfout.
+
+Uitkomsten per ticket:
+
+- **Review**: een stap loste het op. Het bord toont welke stap en welk model.
+- **needs-human** (“Heeft een mens nodig”): alle stappen faalden, of de GPU-limiet
+  kon niet worden verhoogd. Alle pogingen en checkuitvoer staan op het ticket
+  (kolom `attempts` in `ticket_runs`). De worker gaat door met het volgende ticket.
+- **blocked-infra**: Ollama draait niet, het model ontbreekt, een time-out,
+  te weinig geheugen, Docker of Git faalt. Dit escaleert nooit naar een ander
+  model. Na één nieuwe poging na een pauze stopt het ticket en pauzeert de
+  wachtrij tot je het probleem oplost en het ticket opnieuw start.
+
+Hoe vaak elk model nodig is zie je met:
+
+```sh
+sqlite3 .night-shift/project.sqlite "SELECT solved_step, count(*) FROM ticket_runs GROUP BY solved_step"
+```
+
+### Geheugen
+
+Er staat steeds één model geladen. Bij een ander model of een andere `num_ctx`
+haalt de worker het vorige model eerst uit het geheugen (`keep_alive: 0`), en
+ook vóór elke Docker-check. Elke aanvraag stuurt expliciet `num_ctx`.
+
+### GPU-limiet instellen
+
+De worker verhoogt `iogpu.wired_limit_mb` (standaard 15360, nooit hoger) alleen
+voor stap 3 en 4, en zet hem terug naar `0` zodra het ticket klaar is, ook bij een
+fout, SIGINT, SIGTERM of een crash. Bij het opstarten leest hij de waarde en
+herstelt een achtergebleven limiet. De worker vraagt nooit om een wachtwoord:
+hij gebruikt `sudo -n`. Zet daarom eenmalig dit sudoers-bestand neer
+(vervang `USER` door je gebruikersnaam):
+
+```sh
+sudo visudo -f /etc/sudoers.d/nightshift-gpu
+# inhoud:
+USER ALL=(root) NOPASSWD: /usr/sbin/sysctl iogpu.wired_limit_mb=*
+```
+
+Zonder die regel slaat de worker stap 3 en 4 over, toont een waarschuwing en zet
+het ticket op needs-human. Zet `gpuLimit.enabled` op `false` (of
+`NIGHTSHIFT_GPU_LIMIT=off`) om de module uit te schakelen. Buiten macOS doet de
+module niets.
+
+Handmatig bekijken of terugzetten:
+
+```sh
+sysctl iogpu.wired_limit_mb                       # 0 = macOS-standaard
+sudo sysctl iogpu.wired_limit_mb=0                # terugzetten
+```
+
+### Tests
+
+`pnpm test` draait de Vitest-tests van Night Shift zelf: de ladder (met nagebootste
+Ollama en checks), het altijd terugzetten van de GPU-limiet (succes, falen en een
+gegooide fout), de configuratie en de Ollama-foutclassificatie.

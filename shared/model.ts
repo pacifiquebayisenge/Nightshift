@@ -1,4 +1,5 @@
 import { activity } from './activity.ts'
+import { InfraFailure, ModelFailure } from './failures.ts'
 
 export type ChatMessage = { role: 'user' | 'assistant'; content: string }
 
@@ -7,8 +8,27 @@ export type ChatMessage = { role: 'user' | 'assistant'; content: string }
 const configuredContext = Number(process.env.NIGHTSHIFT_CONTEXT_TOKENS ?? 16384)
 export const contextTokens = Number.isInteger(configuredContext) && configuredContext >= 4096 ? configuredContext : 16384
 
+const ollamaUrl = () => process.env.OLLAMA_URL ?? 'http://127.0.0.1:11434'
+
+// Het model en de contextgrootte die nu in het geheugen staan. Een ander model of een andere num_ctx laadt Ollama opnieuw.
+let loaded: { model: string; context: number } | null = null
+
+// Laat Ollama het model uit het geheugen halen (keep_alive 0). Fouten zijn niet erg: het model kan al weg zijn.
+export async function unloadModel(model: string) {
+  await fetch(new URL('/api/generate', ollamaUrl()), {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model, keep_alive: 0 }), signal: AbortSignal.timeout(30_000),
+  }).catch(() => undefined)
+  if (loaded?.model === model) loaded = null
+}
+
+// Maak geheugen vrij, bijvoorbeeld vóór Docker-checks.
+export async function unloadCurrent() {
+  if (loaded) await unloadModel(loaded.model)
+}
+
 export async function ask(role: string, context: unknown, format: object | undefined, options: { history?: ChatMessage[]; think?: boolean; model?: string; keepAlive?: number; contextTokens?: number; maxTokens?: number; trace?: { agent: string; projectId: string } } = {}): Promise<unknown> {
-  const url = process.env.OLLAMA_URL ?? 'http://127.0.0.1:11434'
+  const url = ollamaUrl()
   const model = options.model ?? process.env.OLLAMA_MODEL ?? 'qwen3.5:9b'
   const started = Date.now()
   const elapsed = () => ((Date.now() - started) / 1000).toFixed(1)
@@ -17,7 +37,10 @@ export async function ask(role: string, context: unknown, format: object | undef
     if (trace) activity(trace.agent, trace.projectId, message)
   }
 
-  report('Ollama-aanvraag gestart met ' + JSON.stringify(model) + '.')
+  const numCtx = options.contextTokens ?? contextTokens
+  // Eén model tegelijk in het geheugen: eerst het vorige model vrijmaken als model of contextgrootte wisselt.
+  if (loaded && (loaded.model !== model || loaded.context !== numCtx)) await unloadModel(loaded.model)
+  report('Ollama-aanvraag gestart met ' + JSON.stringify(model) + ' (num_ctx ' + numCtx + ').')
   const heartbeat = trace ? setInterval(() => {
     report('Wacht op Ollama (' + elapsed() + ' s).')
   }, 10_000) : undefined
@@ -30,7 +53,7 @@ export async function ask(role: string, context: unknown, format: object | undef
         model,
         stream: false,
         format,
-        options: { num_ctx: options.contextTokens ?? contextTokens, ...(options.maxTokens ? { num_predict: options.maxTokens } : {}) },
+        options: { num_ctx: numCtx, ...(options.maxTokens ? { num_predict: options.maxTokens } : {}) },
         think: options.think,
         keep_alive: options.keepAlive,
         messages: [
@@ -41,20 +64,28 @@ export async function ask(role: string, context: unknown, format: object | undef
       }),
       signal: AbortSignal.timeout(300_000),
     })
-    if (!response.ok) throw new Error('Ollama returned HTTP ' + response.status)
+    if (!response.ok) throw new InfraFailure('Ollama gaf HTTP ' + response.status + ' voor ' + model + (response.status === 404 ? ' (model niet gevonden?)' : '') + ': ' + (await response.text().catch(() => '')).slice(0, 300))
     const result = await response.json()
     // Bij 'length' is de uitvoer afgekapt (uitvoerlimiet of vol contextvenster). Een afgekapt bestand mag nooit als resultaat gelden.
     if (result.done_reason === 'length') {
-      throw new Error('Het Ollama-antwoord is afgekapt. Verhoog NIGHTSHIFT_CONTEXT_TOKENS (nu ' + (options.contextTokens ?? contextTokens) + ') of maak het bestand kleiner.')
+      throw new ModelFailure('Het Ollama-antwoord is afgekapt. Verhoog NIGHTSHIFT_CONTEXT_TOKENS (nu ' + (options.contextTokens ?? contextTokens) + ') of maak het bestand kleiner.')
     }
-    const answer = format ? JSON.parse(result.message.content) : result.message.content
+    loaded = { model, context: numCtx }
+    let answer: unknown
+    try {
+      answer = format ? JSON.parse(result.message.content) : result.message.content
+    } catch {
+      throw new ModelFailure('Het model gaf geen geldige JSON terug.')
+    }
     const tokens = Number.isInteger(result.prompt_eval_count) ? ' · ' + result.prompt_eval_count + ' invoertokens' : ''
     report('Antwoord ontvangen na ' + elapsed() + ' s' + tokens + '.')
     return answer
   } catch (error) {
     const reason = error instanceof Error ? error.name : 'Onbekende fout'
     report('Ollama-aanvraag mislukt na ' + elapsed() + ' s (' + reason + ').')
-    throw error
+    // Netwerkfouten en time-outs (Ollama draait niet, geen geheugen) zijn infrastructuur, geen modelfout.
+    if (error instanceof ModelFailure || error instanceof InfraFailure) throw error
+    throw new InfraFailure('Ollama niet bereikbaar of time-out (' + reason + '): ' + (error instanceof Error ? error.message : String(error)))
   } finally {
     clearInterval(heartbeat)
   }
