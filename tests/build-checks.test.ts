@@ -92,3 +92,11 @@ describe('nuxt.config.ts', () => {
     expect((await precheck(modules, plan('nuxt.config.ts'), plan('nuxt.config.ts')))[0]!.message).toContain('modules')
   })
 })
+
+describe('lege bestanden', () => {
+  it('markeert een bijna leeg bestand als probleem', async () => {
+    const root = await project({ 'shared/types.ts': '\n' })
+    const problems = await precheck(root, plan('shared/types.ts'), plan('shared/types.ts'))
+    expect(problems[0]!.message).toContain('leeg')
+  })
+})

@@ -182,13 +182,19 @@ export async function buildOnGitHub(input: {
             'Te schrijven bestand en exports: ' + JSON.stringify(file).slice(0, 800),
             'Geplande paden: ' + files.map(entry => entry.path).join(', '),
             'Foutuitvoer:\n' + feedbackFor(file.path, feedback).slice(0, 1800),
-            ...(previous ? ['Vorige poging (diff):\n' + previous.diff.slice(0, Math.floor(contextTokens * 0.5))] : []),
+            ...(previous ? ['Vorige poging (diff):\n' + previous.diff.slice(0, Math.min(6000, Math.floor(contextTokens * 0.5)))] : []),
             context,
           ].join('\n\n'), undefined, modelOptions,
         )
         const cleaned = typeof response === 'string' ? cleanGenerated(response) : ''
         const output = file.path.endsWith('.ts') ? pureTypeScript(cleaned) : cleaned
-        if (!output || output.length > 30_000) {
+        if (output.trim().length < 20) {
+          // Een leeg of bijna leeg antwoord telt als fout van dit bestand, zodat de herstelronde het opnieuw probeert.
+          report(file.path + ' bijna leeg na opschonen (ruw antwoord ' + (typeof response === 'string' ? response.length : 0) + ' tekens: ' + JSON.stringify(typeof response === 'string' ? response.slice(0, 80) : response) + ').')
+          if (!existsSync(join(workspace, file.path))) await writeFile(join(workspace, file.path), '')
+          continue
+        }
+        if (output.length > 30_000) {
           throw new ModelFailure('Het model gaf geen bruikbare inhoud voor ' + file.path + '.')
         }
         const destination = join(workspace, file.path)
@@ -469,20 +475,22 @@ async function planImplementation(
 ): Promise<PlannedFile[]> {
   let feedback = ''
   const schema = { type: 'object', required: ['files'], properties: { files: {
-    type: 'array', minItems: 1, maxItems: 5, items: { type: 'object', required: ['path', 'purpose'], properties: {
+    type: 'array', minItems: 1, maxItems: 4, items: { type: 'object', required: ['path', 'purpose'], properties: {
       path: { type: 'string' }, purpose: { type: 'string' }, exports: { type: 'array', items: { type: 'string' } },
     } },
   } } }
   for (let attempt = 1; attempt <= 3; attempt++) {
     const answer = await ask(
-      'Plan alleen implementatiebestanden voor dit ticket in afhankelijkheidsvolgorde. Je bouwt een volledige Nuxt 4-app. Gebruik paden zoals lib/task.ts, app/components/TaskList.vue, app/pages/index.vue, app/layouts/default.vue, app/middleware/auth.ts, app/plugins/x.ts, app/composables/useX.ts, app/stores/x.ts, app/assets/styles/main.scss, server/api/tasks.get.ts (API-routes), shared/types.ts (types voor app én server), public/logo.svg of nuxt.config.ts en app.config.ts voor instellingen. Elk scherm is een pagina in app/pages (Nuxt file-based routing); app/app.vue blijft <NuxtPage /> en krijgt nooit paginainhoud. Maak kleine bestanden met één verantwoordelijkheid: maximaal 150 regels per bestand en liefst 2 tot 4 bestanden per ticket. Splits grotere onderdelen in meerdere bestanden (lib/, app/composables/, app/components/). Hergebruik bestaande paden. Geef elk bestand een doel en, indien van toepassing, de namen van publieke exports. Geef geen code of testbestanden.',
+      'Plan alleen implementatiebestanden voor dit ticket in afhankelijkheidsvolgorde. Gebruik paden zoals lib/task.ts, app/components/TaskList.vue, app/pages/index.vue, app/composables/useTasks.ts, app/layouts/default.vue, server/api/tasks.get.ts of shared/types.ts. Elk scherm is een pagina in app/pages (Nuxt file-based routing); app/app.vue blijft <NuxtPage /> en krijgt nooit paginainhoud. Gedeelde state doe je met een composable en useState, niet met een store (er is geen Pinia). Raak nuxt.config.ts en app.config.ts alleen aan als het ticket zelf om configuratie vraagt. Houd het ticket klein: plan alleen wat dit ticket nodig heeft, liefst 2 of 3 bestanden en nooit meer dan 4. Maak kleine bestanden met één verantwoordelijkheid, maximaal 150 regels per bestand. Hergebruik bestaande paden. Geef elk bestand een doel en, indien van toepassing, de namen van publieke exports. Geef geen code of testbestanden.',
       { ticket, paths, feedback }, schema, options,
     ) as { files?: Partial<PlannedFile>[] } | null
     const files = answer?.files
-    if (!Array.isArray(files) || files.length < 1 || files.length > 5) {
-      feedback = 'Geef een lijst met 1 tot 5 kleine implementatiebestanden. Is het ticket te groot, plan dan alleen het eerste samenhangende deel.'
+    if (!Array.isArray(files) || files.length < 1 || files.length > 4) {
+      feedback = 'Geef een lijst met 1 tot 4 kleine implementatiebestanden. Is het ticket te groot, plan dan alleen het eerste samenhangende deel.'
     } else if (files.some(file => typeof file?.path !== 'string' || !allowed(file.path) || file.path.startsWith('tests/'))) {
       feedback = 'Gebruik alleen paden in app/, lib/, server/, shared/ of public/ (.ts, .vue, .scss, .css, .json of .svg), of nuxt.config.ts en app.config.ts, zonder ./ ervoor. API-routes zijn .ts-bestanden in server/api.'
+    } else if (files.some(file => rootFiles.includes(file.path!)) && !/config|instelling|poort|module/i.test(JSON.stringify(ticket))) {
+      feedback = 'Plan nuxt.config.ts en app.config.ts niet: dit ticket vraagt niet om configuratie.'
     } else if (new Set(files.map(file => file.path)).size !== files.length) {
       feedback = 'Elk bestandspad mag maar één keer voorkomen.'
     } else if (files.some(file => typeof file.purpose !== 'string' || !file.purpose.trim()
