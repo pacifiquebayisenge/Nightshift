@@ -74,10 +74,13 @@ export function feedbackFor(path: string, feedback: string) {
 }
 
 export function cleanGenerated(response: string) {
-  let text = response.trim().replace(/^```[^\n]*\n([\s\S]*?)\n```$/, '$1').trim()
-  const header = /^(?:---\s*)?(?:(?:file|bestand)\s*:\s*)?(?:app|lib|tests)\/[\w./-]+\.(?:vue|ts|css)(?:\s*\([^)]*\))?\s*(?:\n|$)/i
-  for (let step = 0; step < 2 && header.test(text); step++) text = text.replace(header, '').trimStart()
-  return text
+  const header = /^(?:---\s*)?(?:(?:file|bestand)\s*:\s*)?(?:app|lib|tests|server|shared|public)\/[\w./-]+\.(?:vue|ts|css|scss|json|svg|txt)(?:\s*\([^)]*\))?\s*(?:\n|$)/i
+  const stripHeader = (value: string) => { let text = value; for (let step = 0; step < 2 && header.test(text); step++) text = text.replace(header, '').trimStart(); return text }
+  // Het model zet de bestandsnaam soms vóór het codeblok. Haal eerst de kop weg, dan het eerste codeblok.
+  let text = stripHeader(response.trim())
+  const fenced = text.match(/^```[^\n]*\n([\s\S]*?)\n```/)
+  if (fenced) text = fenced[1]!.trim()
+  return stripHeader(text)
 }
 
 // Vertaal een import naar een pad in de repo. Pakketten en Nuxt-interne modules geven null.
@@ -263,8 +266,14 @@ export async function assertionSources(workspace: string, files: PlannedFile[], 
 // Een bestand dat zichzelf importeert is altijd fout. Haal die imports weg, zodat de ontbrekende export zichtbaar wordt.
 export function stripSelfImports(path: string, source: string) {
   const own = path.replace(/\.(?:m?js|ts|vue)$/, '')
+  const ownParts = own.split('/')
   return source.replace(/^[ \t]*import\s+(?:type\s+)?[^'"\n;]*?\s*from\s*(['"])([^'"\n]+)\1;?[ \t]*\n?/gm, (line, _quote: string, specifier: string) => {
     const target = localTarget(path, specifier)
-    return target !== null && target.replace(/\.(?:m?js|ts|vue)$/, '') === own ? '' : line
+    if (target === null) return line
+    const bare = target.replace(/\.(?:m?js|ts|vue)$/, '')
+    if (bare === own) return ''
+    // Het model telt soms een map te veel (../../stores/tasks vanuit app/stores/tasks.ts). Het pad eindigt dan op het eigen pad.
+    const tail = specifier.replace(/^(?:\.\.?\/|[~@]+\/)+/, '').replace(/\.(?:m?js|ts|vue)$/, '').split('/')
+    return tail.length >= 2 && tail.length < ownParts.length && ownParts.slice(-tail.length).join('/') === tail.join('/') ? '' : line
   })
 }

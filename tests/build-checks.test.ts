@@ -146,4 +146,19 @@ describe('zelf-imports', () => {
     expect(stripSelfImports('app/stores/tasks.ts', source)).toBe("import { defineStore } from 'pinia'\nimport { other } from './other'\nexport const x = 1\n")
     expect(stripSelfImports('app/stores/tasks.ts', "import { a } from '~/stores/tasks.ts'\nexport const b = 1\n")).toBe('export const b = 1\n')
   })
+
+  it('herkent een zelf-import met één map te veel', async () => {
+    const { stripSelfImports } = await import('../shared/build-checks.ts')
+    expect(stripSelfImports('app/stores/tasks.ts', "import { useTasksStore } from '../../stores/tasks'\nexport const x = 1\n")).toBe('export const x = 1\n')
+    expect(stripSelfImports('app/stores/tasks.ts', "import { a } from '../composables/tasks'\nexport const x = 1\n")).toContain('composables/tasks')
+  })
+})
+
+describe('antwoorden opschonen', () => {
+  it('haalt een bestandsnaam vóór een codeblok weg en neemt alleen het eerste blok', async () => {
+    const { cleanGenerated } = await import('../shared/build-checks.ts')
+    const raw = 'app/stores/tasks.ts\n```typescript\nimport { defineStore } from "pinia"\nexport const useTasksStore = defineStore("tasks", {})\n```\n\napp/pages/tasks.vue\n```vue\n<template><div /></template>\n```'
+    expect(cleanGenerated(raw)).toBe('import { defineStore } from "pinia"\nexport const useTasksStore = defineStore("tasks", {})')
+    expect(cleanGenerated('```ts\nexport const a = 1\n```')).toBe('export const a = 1')
+  })
 })

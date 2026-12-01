@@ -121,10 +121,10 @@ export async function buildOnGitHub(input: {
   const priorFailure = previous?.output
   // Een nieuwe start begint met de code van de integratiebranch. Restanten van een mislukte run zijn alleen bedoeld voor een herstelpoging.
   const retrying = typeof priorFailure === 'string' && priorFailure.length > 0
-  if (!retrying) {
-    report('Werkmap schoonmaken: restanten van eerdere runs weghalen.')
-    await resetSource()
-  }
+  // Ook bij een volgende stap van de ladder: bestanden van het vorige model horen niet bij het nieuwe plan en blijven anders in de build hangen.
+  // De vorige poging blijft als diff beschikbaar in `previous`.
+  report(retrying ? 'Werkmap schoonmaken: bestanden van de vorige stap weghalen.' : 'Werkmap schoonmaken: restanten van eerdere runs weghalen.')
+  await resetSource()
   // Eerst de bestaande code controleren. Aanpassingen worden gecontroleerd en apart vastgelegd, of teruggedraaid.
   if (!retrying) await reviewExisting(workspace, ticket.title, modelOptions, report,
     async () => {
