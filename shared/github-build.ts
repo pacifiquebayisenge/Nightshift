@@ -13,7 +13,7 @@ import { abortSignal } from './abort.ts'
 import { normalizePath, normalizeTicket } from './ticket-quality.ts'
 import { allowed, availablePackages, rootFiles, sourceDirectories, dependencies, tsconfigJson, implementationPrompt, maxFileChars, pnpmVersion, startInstructions, testPrompt, vitestConfig, type PlannedFile } from './build-config.ts'
 import {
-  assertionSources, cleanDiagnostics, cleanGenerated, cleanOutput, errorSignature, feedbackFor, filesAt, fixRootLibImports,
+  assertionSources, cleanDiagnostics, cleanGenerated, cleanOutput, errorSignature, feedbackFor, filesAt, fixRootLibImports, fixTypeImports,
   exportContract, precheck, pureTypeScript, repairTargets, sourcePaths,
   stripSelfImports,
 } from './build-checks.ts'
@@ -327,6 +327,20 @@ export async function buildOnGitHub(input: {
         break
       }
       report(checkName + ' mislukt · ' + JSON.stringify(feedback.slice(0, 1000)))
+      // Een ontbrekend `type` in een import is mechanisch te herstellen, ook in bestanden uit eerdere tickets die het model nooit herziet.
+      const autoFixed = phase === 'implementation' ? await fixTypeImports(workspace, feedback) : []
+      if (autoFixed.length) {
+        report('Type-imports automatisch hersteld in ' + autoFixed.join(', ') + '. Controle opnieuw.')
+        const again = await verifyAttempt(workspace, phase)
+        feedback = again.output
+        if (again.passed) {
+          passed = true
+          verified.push(checkName + ' geslaagd:\n' + again.output.slice(-2000))
+          report(checkName + ' geslaagd.')
+          break
+        }
+        report(checkName + ' mislukt · ' + JSON.stringify(feedback.slice(0, 1000)))
+      }
       const signature = errorSignature(feedback)
       if (signature === lastSignature && !(assertionRepair && sidesTried.size < 2 && attempt < 3)) {
         report('Dezelfde fout als de vorige poging. Automatisch herstel stopt zodat de oorzaak zichtbaar blijft.')

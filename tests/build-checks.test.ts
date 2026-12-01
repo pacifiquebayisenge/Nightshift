@@ -310,3 +310,18 @@ describe('import.meta en mocks in Vitest', () => {
     expect(problems.map(problem => problem.path).sort()).toEqual(['lib/storage.ts', 'tests/a.test.ts'])
   })
 })
+
+describe('fixTypeImports', () => {
+  it('zet type voor een geïmporteerd type (TS1484)', async () => {
+    const { mkdtemp, mkdir, writeFile, readFile } = await import('node:fs/promises')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const { fixTypeImports } = await import('../shared/build-checks.ts')
+    const dir = await mkdtemp(join(tmpdir(), 'ns-'))
+    await mkdir(join(dir, 'lib'), { recursive: true })
+    await writeFile(join(dir, 'lib/storage.ts'), "import { Task, other } from '../shared/types'\nexport const x = 1\n")
+    const changed = await fixTypeImports(dir, "lib/storage.ts(1,10): error TS1484: 'Task' is a type and must be imported using a type-only import when 'verbatimModuleSyntax' is enabled.")
+    expect(changed).toEqual(['lib/storage.ts'])
+    expect(await readFile(join(dir, 'lib/storage.ts'), 'utf8')).toContain("import { type Task, other } from '../shared/types'")
+  })
+})

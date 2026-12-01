@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { readFile, readdir, writeFile } from 'node:fs/promises'
 import { builtinModules } from 'node:module'
 import { dirname, join, relative, posix } from 'node:path'
@@ -356,4 +356,23 @@ export async function typeOnlyExports(workspace: string) {
   }
   for (const name of values) types.delete(name)
   return types
+}
+
+// TS1484: een type moet met `type` geïmporteerd worden (verbatimModuleSyntax). Dit is mechanisch te herstellen, ook in bestanden uit eerdere tickets.
+export async function fixTypeImports(workspace: string, output: string) {
+  const found = [...output.matchAll(/^([^\s(]+)\(\d+,\d+\): error TS1484: '(\w+)' is a type/gm)]
+  const changed: string[] = []
+  for (const [, path, name] of found) {
+    if (!path || !name || path.includes('..')) continue
+    const destination = join(workspace, path)
+    if (!existsSync(destination)) continue
+    const source = readFileSync(destination, 'utf8')
+    const fixed = source.replace(/^(import\s*)\{([^}]*)\}(\s*from\b.*)$/gm, (line, head: string, names: string, tail: string) => {
+      const list = names.split(',').map(item => item.trim()).filter(Boolean)
+      if (!list.includes(name)) return line
+      return head + '{ ' + list.map(item => item === name ? 'type ' + item : item).join(', ') + ' }' + tail
+    })
+    if (fixed !== source) { writeFileSync(destination, fixed); changed.push(path) }
+  }
+  return [...new Set(changed)]
 }
