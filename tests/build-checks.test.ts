@@ -100,3 +100,31 @@ describe('lege bestanden', () => {
     expect(problems[0]!.message).toContain('leeg')
   })
 })
+
+describe('extra pakketten', () => {
+  it('pint versies en weigert onbekende, nieuwe en verouderde pakketten', async () => {
+    const { resolveExtra } = await import('../shared/packages.ts')
+    const now = Date.parse('2026-12-01')
+    const lookup = async (name: string) => ({
+      pinia: { version: '3.0.4', created: '2019-01-01T00:00:00Z' },
+      '@pinia/nuxt': { version: '0.11.2', created: '2022-01-01T00:00:00Z' },
+      fresh: { version: '1.0.0', created: '2026-11-25T00:00:00Z' },
+      old: { version: '1.0.0', created: '2015-01-01T00:00:00Z', deprecated: 'gebruik iets anders' },
+    } as Record<string, { version: string; created: string; deprecated?: string }>)[name] ?? null
+    const result = await resolveExtra([{ name: 'pinia' }, { name: '@pinia/nuxt' }, { name: 'zod' }, { name: 'fresh' }, { name: 'old' }, { name: 'bestaat-niet' }, { name: 'Bad Name' }], {}, lookup, now)
+    expect(result.added).toEqual({ pinia: '3.0.4', '@pinia/nuxt': '0.11.2' })
+    expect(result.problems).toHaveLength(4)
+  })
+  it('leest extra pakketten uit package.json en laat ze toe in imports en modules', async () => {
+    const { packageJsonFor, readExtra } = await import('../shared/packages.ts')
+    const root = await project({
+      'package.json': packageJsonFor({ pinia: '3.0.4', '@pinia/nuxt': '0.11.2' }),
+      'nuxt.config.ts': "export default defineNuxtConfig({ modules: ['@pinia/nuxt'], devServer: { host: 'localhost', port: 3000 } })\n",
+      'app/store.ts': "import { defineStore } from 'pinia'\nexport const useA = defineStore('a', () => ({}))\n",
+    })
+    expect(await readExtra(root)).toEqual({ pinia: '3.0.4', '@pinia/nuxt': '0.11.2' })
+    expect(await precheck(root, plan('nuxt.config.ts', 'app/store.ts'), plan('nuxt.config.ts', 'app/store.ts'))).toEqual([])
+    const bare = await project({ 'app/store.ts': "import { defineStore } from 'pinia'\nexport const useA = defineStore('a', () => ({}))\n" })
+    expect((await precheck(bare, plan('app/store.ts'), plan('app/store.ts')))[0]!.message).toContain('extra pakket')
+  })
+})

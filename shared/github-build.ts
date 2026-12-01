@@ -8,7 +8,8 @@ import { ask, contextTokens as defaultContext, unloadCurrent } from './model.ts'
 import { ModelFailure } from './failures.ts'
 import { activity, withHeartbeat } from './activity.ts'
 import { db } from './db.ts'
-import { allowed, availablePackages, rootFiles, sourceDirectories, dependencies, tsconfigJson, image, implementationPrompt, maxFileChars, pnpmVersion, startInstructions, testPrompt, vitestConfig, type PlannedFile } from './build-config.ts'
+import { imageFor, packageJsonFor, readExtra, resolveExtra, availableFor, type Extra } from './packages.ts'
+import { allowed, availablePackages, rootFiles, sourceDirectories, dependencies, tsconfigJson, implementationPrompt, maxFileChars, pnpmVersion, startInstructions, testPrompt, vitestConfig, type PlannedFile } from './build-config.ts'
 import {
   assertionSources, cleanDiagnostics, cleanGenerated, cleanOutput, errorSignature, feedbackFor, filesAt, fixRootLibImports,
   precheck, pureTypeScript, repairTargets, sourcePaths,
@@ -105,7 +106,9 @@ export async function buildOnGitHub(input: {
     await git('checkout', '-f', '-B', branch, 'master')
   }
   const ticket = tickets[ticketIndex]!
-  await writeFile(join(workspace, 'package.json'), dependencies + '\n')
+  // De extra pakketten van eerdere tickets staan al in package.json van master. Behoud die.
+  let extra: Extra = await readExtra(workspace)
+  await writeFile(join(workspace, 'package.json'), packageJsonFor(extra) + '\n')
   await migrateReadmeToPnpm(workspace)
   await writeFile(join(workspace, 'vitest.config.ts'), vitestConfig)
   await writeFile(join(workspace, 'tsconfig.json'), tsconfigJson)
@@ -135,7 +138,14 @@ export async function buildOnGitHub(input: {
     await git('-c', 'user.name=Night Shift', '-c', 'user.email=nightshift@users.noreply.github.com', 'commit', '-m', 'Ticket ' + (ticketIndex + 1) + ': bestaande code gecontroleerd')
   }
   const paths = await sourcePaths(workspace)
-  const files = await planImplementation(ticket, paths, modelOptions, report)
+  const planned = await planImplementation(ticket, paths, extra, modelOptions, report)
+  const files = planned.files
+  const newPackages = planned.added
+  if (Object.keys(newPackages).length) {
+    extra = { ...extra, ...newPackages }
+    await writeFile(join(workspace, 'package.json'), packageJsonFor(extra) + '\n')
+    report('Pakketten toegevoegd aan package.json: ' + Object.entries(newPackages).map(([name, version]) => name + '@' + version).join(', ') + '. De Docker-image wordt opnieuw gebouwd.')
+  }
   files.push({ path: 'tests/ticket-' + (ticketIndex + 1) + '.test.ts', purpose: 'Test de acceptatiecriteria van dit ticket met Vitest.', exports: [] })
   report('Bestandenplan: ' + files.map(file => file.path).join(', '))
   let feedback = typeof priorFailure === 'string' ? cleanDiagnostics(priorFailure) : ''
@@ -176,7 +186,7 @@ export async function buildOnGitHub(input: {
           (assertionRepair
             ? 'Herstel de TypeScript-implementatie op basis van het ticket en de falende test. Controleer de argumenten en het verwachte gedrag. Laat de test ongewijzigd.'
             : file.path.startsWith('tests/') ? testPrompt
-              : implementationPrompt + (phase === 'tests' ? ' Herstel de fout uit de foutuitvoer en laat de tests ongewijzigd.' : '')) + (previous ? ' Deze vorige poging is mislukt. Herhaal haar niet; herstel de oorzaak.' : '') + ' Geef alleen de volledige broncode als platte tekst, zonder uitleg. Volg de geplande exports en bestaande interfaces. Behoud bestaand gedrag. Verwijder of versoepel geen geldige assertions om een test te laten slagen.',
+              : implementationPrompt + (phase === 'tests' ? ' Herstel de fout uit de foutuitvoer en laat de tests ongewijzigd.' : '')) + (previous ? ' Deze vorige poging is mislukt. Herhaal haar niet; herstel de oorzaak.' : '') + ' Geef alleen de volledige broncode als platte tekst, zonder uitleg. Volg de geplande exports en bestaande interfaces. Behoud bestaand gedrag. Verwijder of versoepel geen geldige assertions om een test te laten slagen.' + (Object.keys(extra).length ? ' Extra pakketten in dit project: ' + Object.keys(extra).join(', ') + '.' : ''),
           [
             'Ticket: ' + JSON.stringify(ticket).slice(0, 1800),
             'Te schrijven bestand en exports: ' + JSON.stringify(file).slice(0, 800),
@@ -267,6 +277,7 @@ export async function buildOnGitHub(input: {
   report('Pull request naar master maken.')
   const open = await gh('pr', 'list', '--repo', repo, '--head', branch, '--base', 'master', '--state', 'open', '--json', 'url', '--jq', '.[0].url // empty')
   const body = 'Night Shift bouwde dit ticket.\n\n## Acceptatiecriteria\n' + ticket.criteria.map(criterion => '- ' + criterion).join('\n')
+    + (Object.keys(newPackages).length ? '\n\n## Nieuwe pakketten\n' + Object.entries(newPackages).map(([name, version]) => '- `' + name + '@' + version + '`').join('\n') + '\n\nControleer deze pakketten voordat je merget.' : '')
     + '\n\nMerge deze PR in master. Night Shift start daarna automatisch het volgende ticket vanaf de nieuwe master.'
   const pr = open.stdout.trim() || (await gh('pr', 'create', '--repo', repo, '--head', branch, '--base', 'master',
     '--title', 'Ticket ' + (ticketIndex + 1) + ': ' + ticket.title, '--body', body)).stdout.trim().split('\n').pop()!
@@ -394,13 +405,16 @@ async function verify(workspace: string, phase: 'implementation' | 'tests') {
   // Docker deelt het werkgeheugen met het model. Maak het model eerst vrij.
   say('Model uit het geheugen halen vóór Docker.')
   await unloadCurrent()
+  const packageText = (await readFile(join(workspace, 'package.json'), 'utf8')).trim()
+  const image = imageFor(packageText)
   const available = await exec('docker', ['image', 'inspect', image], { timeout: 15_000 }).then(() => true, () => false)
   if (!available) {
-    // Install only our fixed scaffold dependencies. Generated files are mounted later.
-    const dockerfile = 'FROM node:24-alpine\nWORKDIR /app\nRUN npm install -g pnpm@' + pnpmVersion + ' --no-audit --no-fund\nRUN echo ' + "'" + dependencies.replace(/\n/g, '') + "'" + ' > package.json && pnpm install\n'
-    const directory = resolve('.night-shift', 'docker-nuxt')
+    // pnpm voert geen installatiescripts uit van pakketten die niet zijn goedgekeurd. Het bronnen worden later gemount.
+    const dockerfile = 'FROM node:24-alpine\nWORKDIR /app\nRUN npm install -g pnpm@' + pnpmVersion + ' --no-audit --no-fund\nCOPY package.json .\nRUN pnpm install\n'
+    const directory = resolve('.night-shift', 'docker-nuxt', image.split(':')[1]!)
     await mkdir(directory, { recursive: true })
     await writeFile(join(directory, 'Dockerfile'), dockerfile)
+    await writeFile(join(directory, 'package.json'), packageText + '\n')
     await withHeartbeat('Docker-image ' + image + ' bouwen (eerste keer of na een pakketwijziging, kan enkele minuten duren)', say, () =>
       exec('docker', ['build', '-t', image, directory], { timeout: 600_000, maxBuffer: 512_000 }))
   }
@@ -410,7 +424,7 @@ async function verify(workspace: string, phase: 'implementation' | 'tests') {
     'run', '--rm', '--name', container, '--network', 'none', '-e', 'NO_COLOR=1', '--cap-drop', 'ALL',
     '--security-opt', 'no-new-privileges', '--pids-limit', '128', '--memory', '2048m', '--cpus', '2',
     '--mount', 'type=bind,src=' + workspace + ',dst=/source,readonly', image,
-    'sh', '-ec', 'cp -r /source/app /app; for dir in lib tests; do if [ -d /source/$dir ]; then cp -r /source/$dir /app; fi; done; cp /source/nuxt.config.ts /source/vitest.config.ts /source/tsconfig.json /app; ' +
+    'sh', '-ec', 'cp -r /source/app /app; for dir in ' + sourceDirectories.filter(dir => dir !== 'app').join(' ') + '; do if [ -d /source/$dir ]; then cp -r /source/$dir /app; fi; done; for file in nuxt.config.ts app.config.ts vitest.config.ts tsconfig.json; do if [ -f /source/$file ]; then cp /source/$file /app; fi; done; ' +
       (phase === 'implementation' ? 'pnpm exec nuxi typecheck && pnpm run build' : 'pnpm test'),
   ], { timeout: 300_000, maxBuffer: 256_000 }).catch(async failure => {
     if (failure.killed || failure.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
@@ -470,22 +484,27 @@ export async function splitFile(workspace: string, path: string, files: PlannedF
 async function planImplementation(
   ticket: { title: string; criteria: string[] },
   paths: string[],
+  extra: Extra,
   options: Parameters<typeof ask>[3],
   report: (message: string) => void,
-): Promise<PlannedFile[]> {
+): Promise<{ files: PlannedFile[]; added: Extra }> {
   let feedback = ''
   const schema = { type: 'object', required: ['files'], properties: { files: {
     type: 'array', minItems: 1, maxItems: 4, items: { type: 'object', required: ['path', 'purpose'], properties: {
       path: { type: 'string' }, purpose: { type: 'string' }, exports: { type: 'array', items: { type: 'string' } },
     } },
-  } } }
+  }, packages: { type: 'array', maxItems: 3, items: { type: 'object', required: ['name'], properties: { name: { type: 'string' }, reason: { type: 'string' } } } } } }
   for (let attempt = 1; attempt <= 3; attempt++) {
     const answer = await ask(
-      'Plan alleen implementatiebestanden voor dit ticket in afhankelijkheidsvolgorde. Gebruik paden zoals lib/task.ts, app/components/TaskList.vue, app/pages/index.vue, app/composables/useTasks.ts, app/layouts/default.vue, server/api/tasks.get.ts of shared/types.ts. Elk scherm is een pagina in app/pages (Nuxt file-based routing); app/app.vue blijft <NuxtPage /> en krijgt nooit paginainhoud. Gedeelde state doe je met een composable en useState, niet met een store (er is geen Pinia). Raak nuxt.config.ts en app.config.ts alleen aan als het ticket zelf om configuratie vraagt. Houd het ticket klein: plan alleen wat dit ticket nodig heeft, liefst 2 of 3 bestanden en nooit meer dan 4. Maak kleine bestanden met één verantwoordelijkheid, maximaal 150 regels per bestand. Hergebruik bestaande paden. Geef elk bestand een doel en, indien van toepassing, de namen van publieke exports. Geef geen code of testbestanden.',
-      { ticket, paths, feedback }, schema, options,
-    ) as { files?: Partial<PlannedFile>[] } | null
+      'Plan alleen implementatiebestanden voor dit ticket in afhankelijkheidsvolgorde. Gebruik paden zoals lib/task.ts, app/components/TaskList.vue, app/pages/index.vue, app/composables/useTasks.ts, app/layouts/default.vue, server/api/tasks.get.ts of shared/types.ts. Elk scherm is een pagina in app/pages (Nuxt file-based routing); app/app.vue blijft <NuxtPage /> en krijgt nooit paginainhoud. Gedeelde state doe je met een composable en useState, tenzij het ticket een store vraagt. Heeft dit ticket echt een extra npm-pakket nodig (bijvoorbeeld pinia en @pinia/nuxt voor een store), noem het dan in packages met een reden. Kies alleen bekende, goed onderhouden pakketten en geen pakketten die al beschikbaar zijn. Raak nuxt.config.ts en app.config.ts alleen aan als het ticket zelf om configuratie vraagt. Houd het ticket klein: plan alleen wat dit ticket nodig heeft, liefst 2 of 3 bestanden en nooit meer dan 4. Maak kleine bestanden met één verantwoordelijkheid, maximaal 150 regels per bestand. Hergebruik bestaande paden. Geef elk bestand een doel en, indien van toepassing, de namen van publieke exports. Geef geen code of testbestanden.',
+      { ticket, paths, feedback, beschikbarePakketten: availableFor(extra) }, schema, options,
+    ) as { files?: Partial<PlannedFile>[]; packages?: { name?: unknown }[] } | null
     const files = answer?.files
-    if (!Array.isArray(files) || files.length < 1 || files.length > 4) {
+    const requested = (Array.isArray(answer?.packages) ? answer.packages : []).filter(entry => typeof entry?.name === 'string').map(entry => ({ name: String(entry.name).trim() }))
+    const lookup = await resolveExtra(requested, extra)
+    if (lookup.problems.length) {
+      feedback = 'Pakketten geweigerd: ' + lookup.problems.join(' ') + ' Plan zonder deze pakketten.'
+    } else if (!Array.isArray(files) || files.length < 1 || files.length > 4) {
       feedback = 'Geef een lijst met 1 tot 4 kleine implementatiebestanden. Is het ticket te groot, plan dan alleen het eerste samenhangende deel.'
     } else if (files.some(file => typeof file?.path !== 'string' || !allowed(file.path) || file.path.startsWith('tests/'))) {
       feedback = 'Gebruik alleen paden in app/, lib/, server/, shared/ of public/ (.ts, .vue, .scss, .css, .json of .svg), of nuxt.config.ts en app.config.ts, zonder ./ ervoor. API-routes zijn .ts-bestanden in server/api.'
@@ -497,7 +516,7 @@ async function planImplementation(
       || (file.exports !== undefined && (!Array.isArray(file.exports) || file.exports.some(name => typeof name !== 'string'))))) {
       feedback = 'Geef voor elk bestand een doel en eventueel een lijst met exportnamen.'
     } else {
-      return files.map(file => ({ path: file.path!, purpose: file.purpose!, exports: file.exports ?? [] }))
+      return { files: files.map(file => ({ path: file.path!, purpose: file.purpose!, exports: file.exports ?? [] })), added: lookup.added }
     }
     report('Bestandenplan afgekeurd · poging ' + attempt + '/3 · ' + feedback)
   }

@@ -73,9 +73,21 @@ dan in Review en de worker wacht.
 Het model mag een volledige Nuxt 4-app bouwen: `app/` (pages, components, layouts,
 middleware, plugins, composables, assets met SCSS), `server/` (API-routes),
 `shared/`, `lib/`, `public/` (SVG, JSON) en `nuxt.config.ts` of `app.config.ts`.
-`nuxt.config.ts` moet `devServer` op `localhost:3000` houden en mag geen modules
-gebruiken, want er worden geen extra pakketten geïnstalleerd. `package.json`,
-`tsconfig.json` en `vitest.config.ts` beheert Night Shift zelf.
+`nuxt.config.ts` moet `devServer` op `localhost:3000` houden. Modules mogen alleen
+als het pakket in `package.json` staat. `package.json` bevat de basispakketten van
+Night Shift plus de extra pakketten van het project. `tsconfig.json` en
+`vitest.config.ts` beheert Night Shift zelf.
+
+### Extra pakketten
+
+Heeft een ticket een extra npm-pakket nodig (bijvoorbeeld `pinia` en `@pinia/nuxt`),
+dan noemt de planner dat. Night Shift zoekt het op met `npm view` en pint de nieuwste
+versie exact. Het pakket wordt geweigerd als het niet bestaat, als het deprecated is of
+als het jonger is dan 30 dagen. Daarna schrijft Night Shift het in `package.json`,
+bouwt hij de Docker-image opnieuw en noemt hij de nieuwe pakketten in de PR onder
+"Nieuwe pakketten". Controleer die lijst voordat je merget. pnpm voert geen
+installatiescripts van pakketten uit. Extra pakketten uit eerdere gemergede tickets
+blijven behouden.
 
 Merge de PR op GitHub. Binnen ongeveer 20 seconden ziet de worker de merge,
 haalt hij de nieuwe `master` op en maakt hij de branch voor het volgende ticket

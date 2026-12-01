@@ -3,6 +3,7 @@ import { readFile, readdir, writeFile } from 'node:fs/promises'
 import { builtinModules } from 'node:module'
 import { dirname, join, relative, posix } from 'node:path'
 import { allowed, availablePackages, maxFileChars, rootFiles, sourceDirectories, type PlannedFile } from './build-config.ts'
+import { availableFor, readExtra } from './packages.ts'
 
 // Controles en herstelhulp op bestanden. Geen model, Docker of Git.
 export async function sourcePaths(workspace: string) {
@@ -87,11 +88,11 @@ export function localTarget(from: string, specifier: string) {
   return null
 }
 
-export function packageAllowed(specifier: string) {
+export function packageAllowed(specifier: string, available: string[] = availablePackages) {
   // Nuxt-interne modules (#imports, #app) en Node-modules zijn altijd beschikbaar.
   if (specifier.startsWith('#') || specifier.startsWith('node:') || builtinModules.includes(specifier.split('/')[0]!)) return true
   const name = specifier.startsWith('@') ? specifier.split('/').slice(0, 2).join('/') : specifier.split('/')[0]!
-  return availablePackages.includes(name)
+  return available.includes(name)
 }
 
 export function importExists(known: Set<string>, target: string) {
@@ -105,6 +106,7 @@ export function importExists(known: Set<string>, target: string) {
 
 export async function precheck(workspace: string, written: PlannedFile[], planned: PlannedFile[]) {
   const known = new Set([...await sourcePaths(workspace), ...planned.map(file => file.path)])
+  const available = availableFor(await readExtra(workspace))
   const problems: { path: string; message: string; size?: boolean }[] = []
   for (const { path } of written) {
     const destination = join(workspace, path)
@@ -145,7 +147,10 @@ export async function precheck(workspace: string, written: PlannedFile[], planne
     }
     if (path === 'nuxt.config.ts') {
       if (!/\bdevServer\b[\s\S]*\bport\s*:\s*3000\b/.test(source)) { fail("moet devServer: { host: 'localhost', port: 3000 } behouden."); continue }
-      if (/\bmodules\s*:/.test(source)) { fail('mag geen modules gebruiken: er zijn geen extra pakketten geïnstalleerd. Verwijder modules.'); continue }
+      const modules = source.match(/\bmodules\s*:\s*\[([^\]]*)\]/)
+      if (/\bmodules\s*:/.test(source) && !modules) { fail('moet modules schrijven als een lijst met tekst: modules: [\'naam\'].'); continue }
+      const unknown = [...(modules?.[1] ?? '').matchAll(/(['"])([^'"]+)\1/g)].map(match => match[2]!).filter(name => !available.includes(name))
+      if (unknown.length) { fail('gebruikt modules die niet in package.json staan: ' + unknown.join(', ') + '. Gebruik alleen geïnstalleerde modules of verwijder ze.'); continue }
     }
     if (path === 'app/app.vue' && (source.length > 1500 || !/<(?:NuxtPage|RouterView)\b/.test(source))) {
       fail('moet een korte shell zijn met <NuxtPage />. Zet schermen en paginainhoud in app/pages/*.vue en componenten in app/components.')
@@ -154,8 +159,8 @@ export async function precheck(workspace: string, written: PlannedFile[], planne
     for (const match of source.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*)(['"])([^'"\n]+)\1/g)) {
       const specifier = match[2]!
       const target = localTarget(path, specifier)
-      if (target === null && !packageAllowed(specifier)) {
-        fail("import '" + specifier + "' is geen beschikbaar pakket. Gebruik alleen: " + availablePackages.join(', ') + '. Schrijf andere functionaliteit zelf.')
+      if (target === null && !packageAllowed(specifier, available)) {
+        fail("import '" + specifier + "' is geen beschikbaar pakket. Gebruik alleen: " + available.join(', ') + '. Heeft het ticket een extra pakket nodig, dan moet het in het bestandenplan staan. Schrijf anders de functionaliteit zelf.')
       }
       if (target !== null && !importExists(known, target)) {
         const options = [...known].filter(file => !file.startsWith('tests/') && file !== path).slice(0, 15).join(', ')
