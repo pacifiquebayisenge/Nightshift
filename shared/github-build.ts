@@ -8,7 +8,7 @@ import { ask, contextTokens as defaultContext, unloadCurrent } from './model.ts'
 import { ModelFailure } from './failures.ts'
 import { activity, withHeartbeat } from './activity.ts'
 import { db } from './db.ts'
-import { allowed, availablePackages, dependencies, tsconfigJson, image, implementationPrompt, maxFileChars, pnpmVersion, startInstructions, testPrompt, vitestConfig, type PlannedFile } from './build-config.ts'
+import { allowed, availablePackages, sourceDirectories, dependencies, tsconfigJson, image, implementationPrompt, maxFileChars, pnpmVersion, startInstructions, testPrompt, vitestConfig, type PlannedFile } from './build-config.ts'
 import {
   assertionSources, cleanDiagnostics, cleanGenerated, cleanOutput, errorSignature, feedbackFor, filesAt, fixRootLibImports,
   precheck, pureTypeScript, repairTargets, sourcePaths,
@@ -48,7 +48,7 @@ export async function buildOnGitHub(input: {
   // Zet app/, lib/ en tests/ terug naar de laatste commit. Elke map apart: git weigert alles als één pad niet bestaat.
   const resetSource = async () => {
     await git('reset', '-q').catch(() => undefined)
-    for (const directory of ['app', 'lib', 'tests']) {
+    for (const directory of sourceDirectories) {
       await exec('git', ['-C', workspace, 'checkout', '--', directory]).catch(() => undefined)
       await exec('git', ['-C', workspace, 'clean', '-fdq', '--', directory]).catch(() => undefined)
     }
@@ -482,7 +482,7 @@ async function planImplementation(
     if (!Array.isArray(files) || files.length < 1 || files.length > 5) {
       feedback = 'Geef een lijst met 1 tot 5 kleine implementatiebestanden. Is het ticket te groot, plan dan alleen het eerste samenhangende deel.'
     } else if (files.some(file => typeof file?.path !== 'string' || !allowed(file.path) || file.path.startsWith('tests/'))) {
-      feedback = 'Gebruik alleen .ts-, .vue- of .css-paden in app/ of lib/, zonder ./ ervoor.'
+      feedback = 'Gebruik alleen paden in app/, lib/, server/ of public/ (.ts, .vue, .scss, .css, .json of .svg), zonder ./ ervoor. API-routes zijn .ts-bestanden in server/api.'
     } else if (new Set(files.map(file => file.path)).size !== files.length) {
       feedback = 'Elk bestandspad mag maar één keer voorkomen.'
     } else if (files.some(file => typeof file.purpose !== 'string' || !file.purpose.trim()

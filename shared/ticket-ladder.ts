@@ -8,6 +8,8 @@ import { runLadder, type AttemptRecord, type Outcome } from './escalation.ts'
 import { buildOnGitHub } from './github-build.ts'
 import { gpuLimit } from './gpu-limit.ts'
 import { unloadCurrent } from './model.ts'
+import { sourceDirectories } from './build-config.ts'
+import { existsSync } from 'node:fs'
 
 const exec = promisify(execFile)
 
@@ -16,7 +18,9 @@ type Ticket = Parameters<typeof buildOnGitHub>[0]
 // De wijzigingen van de mislukte poging: ook nieuwe bestanden, begrensd zodat ze in het contextvenster passen.
 export async function attemptDiff(workspace: string) {
   const git = (...args: string[]) => exec('git', ['-C', workspace, ...args], { maxBuffer: 2_000_000 })
-  await git('add', '-A', '--', 'app', 'lib', 'tests').catch(() => undefined)
+  // Git weigert alle paden als één map ontbreekt, dus alleen bestaande mappen meegeven.
+  const directories = sourceDirectories.filter(directory => existsSync(resolve(workspace, directory)))
+  if (directories.length) await git('add', '-A', '--', ...directories).catch(() => undefined)
   const { stdout } = await git('diff', '--cached', '--no-color').catch(() => ({ stdout: '' }))
   await git('reset', '-q').catch(() => undefined)
   return stdout.slice(0, 20_000)

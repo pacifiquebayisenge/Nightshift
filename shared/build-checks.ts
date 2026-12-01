@@ -2,11 +2,11 @@ import { existsSync } from 'node:fs'
 import { readFile, readdir, writeFile } from 'node:fs/promises'
 import { builtinModules } from 'node:module'
 import { dirname, join, relative, posix } from 'node:path'
-import { allowed, availablePackages, maxFileChars, type PlannedFile } from './build-config.ts'
+import { allowed, availablePackages, maxFileChars, sourceDirectories, type PlannedFile } from './build-config.ts'
 
 // Controles en herstelhulp op bestanden. Geen model, Docker of Git.
 export async function sourcePaths(workspace: string) {
-  const directories = ['app', 'lib', 'tests'].filter(dir => existsSync(join(workspace, dir)))
+  const directories = sourceDirectories.filter(dir => existsSync(join(workspace, dir)))
   return (await Promise.all(directories.map(async dir =>
     (await readdir(join(workspace, dir), { recursive: true, withFileTypes: true }))
       .filter(entry => entry.isFile()).map(entry => join(entry.parentPath, entry.name).slice(workspace.length + 1)),

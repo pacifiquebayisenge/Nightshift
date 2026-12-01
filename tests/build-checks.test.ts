@@ -71,3 +71,13 @@ describe('hervatten na herstart', () => {
     expect(resumeQueue(db, () => {})).toEqual([])
   })
 })
+
+describe('toegestane bestandstypes', () => {
+  it('staat meer dan .ts, .vue en .css toe', async () => {
+    const { allowed } = await import('../shared/build-config.ts')
+    for (const path of ['app/styles/main.scss', 'app/data/tasks.json', 'app/assets/logo.svg', 'server/api/tasks.get.ts', 'public/favicon.svg', 'app/pages/[id].vue'])
+      expect(allowed(path), path).toBe(true)
+    for (const path of ['server/api/x.vue', 'public/run.ts', 'nuxt.config.ts', 'app/x.exe', '../app/x.ts', 'node_modules/a.ts'])
+      expect(allowed(path), path).toBe(false)
+  })
+})
