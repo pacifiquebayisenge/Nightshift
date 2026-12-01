@@ -197,3 +197,9 @@ sudo sysctl iogpu.wired_limit_mb=0                # terugzetten
 `pnpm test` draait de Vitest-tests van Night Shift zelf: de ladder (met nagebootste
 Ollama en checks), het altijd terugzetten van de GPU-limiet (succes, falen en een
 gegooide fout), de configuratie en de Ollama-foutclassificatie.
+
+## Tickets en samenwerking tussen de agents
+
+- De Project Manager schrijft per ticket 1 tot 3 bestanden (exact pad, doel, exports) in de Nuxt 4-structuur. Paden zonder `app/` worden automatisch hersteld.
+- Daarna volgt een kritische ronde (maximaal drie): vage criteria, te grote tickets, een pagina samen met een store en verkeerde paden worden gemeld en door de PM verbeterd.
+- De Developer gebruikt het bestandenplan uit het ticket en geeft elk bestand een contract mee: de echte importpaden en exportnamen van de andere bestanden.

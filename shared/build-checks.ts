@@ -284,3 +284,44 @@ export function stripSelfImports(path: string, source: string) {
     return tail.length >= 2 && tail.length < ownParts.length && ownParts.slice(-tail.length).join('/') === tail.join('/') ? '' : line
   })
 }
+
+// Namen die een bestand exporteert. Een .vue-bestand exporteert zijn component als default.
+export function exportNames(path: string, source: string) {
+  const names = new Set<string>()
+  for (const match of source.matchAll(/^\s*export\s+(?:declare\s+)?(?:async\s+)?(?:const|let|var|function\*?|class|interface|type|enum)\s+([A-Za-z_$][\w$]*)/gm)) names.add(match[1]!)
+  for (const match of source.matchAll(/^\s*export\s+(?:type\s+)?\{([^}]*)\}/gm)) {
+    for (const part of match[1]!.split(',')) {
+      const name = part.trim().split(/\s+as\s+/).pop()?.trim()
+      if (name) names.add(name)
+    }
+  }
+  if (path.endsWith('.vue') || /^\s*export\s+default\b/m.test(source)) names.add('default')
+  return [...names]
+}
+
+// Vertelt het model per bestand hoe het geïmporteerd wordt en wat het exporteert. Bestaande bestanden tonen hun echte exports,
+// geplande bestanden die nog niet geschreven zijn tonen de geplande exports. Zo verzint het model geen paden of namen.
+export async function exportContract(workspace: string, target: string, plan: PlannedFile[]) {
+  const lines: string[] = []
+  const seen = new Set<string>([target])
+  const candidates = [...plan.map(file => file.path), ...(await sourcePaths(workspace)).filter(path => !path.startsWith('tests/'))]
+  for (const path of candidates) {
+    if (seen.has(path) || !/\.(?:ts|vue)$/.test(path)) continue
+    seen.add(path)
+    const planned = plan.find(file => file.path === path)
+    const destination = join(workspace, path)
+    const written = existsSync(destination) ? await readFile(destination, 'utf8') : ''
+    const actual = written.trim().length >= 20 ? exportNames(path, written) : []
+    const names = actual.length ? actual : (planned?.exports ?? [])
+    if (!names.length && !path.endsWith('.vue')) continue
+    const relativePath = relative(dirname(target), path.replace(/\.ts$/, ''))
+    const specifier = relativePath.startsWith('.') ? relativePath : './' + relativePath
+    const named = names.filter(name => name !== 'default')
+    lines.push('- ' + path + ': import ' + (path.endsWith('.vue') ? 'Naam from ' : named.length ? '{ ' + named.join(', ') + ' } from ' : '') + "'" + specifier + "'"
+      + (named.length && path.endsWith('.vue') ? ' · exports: ' + named.join(', ') : '') + (planned && !written.trim() ? ' (nog te schrijven)' : '') + (planned?.purpose ? ' · ' + planned.purpose.slice(0, 100) : ''))
+    if (lines.length >= 14) break
+  }
+  const own = plan.find(file => file.path === target)
+  return (lines.length ? lines.join('\n') : 'Er zijn geen andere bestanden om te importeren.')
+    + (own?.exports?.length ? '\nDit bestand moet exporteren: ' + own.exports.join(', ') + '.' : '')
+}

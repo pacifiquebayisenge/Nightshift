@@ -190,3 +190,44 @@ describe('diff per bestand', () => {
     expect(diffFor(diff, 'app/pages/x.vue')).toBe('')
   })
 })
+
+describe('ticketkwaliteit', () => {
+  it('herstelt paden en sorteert bestanden op laag', async () => {
+    const { normalizeTicket, normalizePath } = await import('../shared/ticket-quality.ts')
+    expect(normalizePath('store/tasks.ts')).toBe('app/stores/tasks.ts')
+    expect(normalizePath('pages/tasks.vue')).toBe('app/pages/tasks.vue')
+    const ticket = normalizeTicket({ title: 'Opslag in store/tasks.ts', criteria: ['De store in store/tasks.ts bestaat'], files: [
+      { path: 'pages/tasks.vue', purpose: 'p' }, { path: 'store/tasks.ts', purpose: 's' }, { path: 'shared/types.ts', purpose: 't' }] })
+    expect(ticket.files!.map(file => file.path)).toEqual(['shared/types.ts', 'app/stores/tasks.ts', 'app/pages/tasks.vue'])
+    expect(ticket.title).toContain('app/stores/tasks.ts')
+  })
+  it('keurt grote, vage en gemengde tickets af en laat een goed ticket door', async () => {
+    const { lintTicket } = await import('../shared/ticket-quality.ts')
+    const bad = lintTicket({ title: 'Basisopzet', criteria: ['De pagina laadt zonder crashen of foutmeldingen', 'Opslag in de lokale omgeving'], files: [
+      { path: 'app/pages/tasks.vue', purpose: 'p' }, { path: 'app/stores/tasks.ts', purpose: 's' }] })
+    expect(bad.join('\n')).toMatch(/pagina en een store/)
+    expect(bad.join('\n')).toMatch(/crashen|foutmeld/)
+    expect(bad.join('\n')).toMatch(/localStorage/)
+    const good = lintTicket({ title: 'Taken-store met localStorage', criteria: ['useTasksStore().add(title, deadline) voegt een taak met id, title en deadline toe', 'load() leest de taken uit localStorage onder de sleutel "tasks" in onMounted'],
+      files: [{ path: 'shared/types.ts', purpose: 'Task-type' }, { path: 'app/stores/tasks.ts', purpose: 'Store', exports: ['useTasksStore'] }] })
+    expect(good).toEqual([])
+  })
+})
+
+describe('exportcontract', () => {
+  it('geeft echte exports en relatieve importpaden', async () => {
+    const { mkdtemp, mkdir, writeFile } = await import('node:fs/promises')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const { exportContract, exportNames } = await import('../shared/build-checks.ts')
+    expect(exportNames('a.ts', 'export interface Task {}\nexport const useX = 1\nexport { a as b }')).toEqual(['Task', 'useX', 'b'])
+    const dir = await mkdtemp(join(tmpdir(), 'contract-'))
+    await mkdir(join(dir, 'app/stores'), { recursive: true })
+    await mkdir(join(dir, 'shared'), { recursive: true })
+    await writeFile(join(dir, 'shared/types.ts'), 'export interface Task { id: string }\n')
+    const plan = [{ path: 'shared/types.ts', purpose: 'types', exports: ['Task'] }, { path: 'app/stores/tasks.ts', purpose: 'store', exports: ['useTasksStore'] }, { path: 'app/pages/tasks.vue', purpose: 'pagina', exports: [] }]
+    const text = await exportContract(dir, 'app/pages/tasks.vue', plan)
+    expect(text).toContain("{ Task } from '../../shared/types'")
+    expect(text).toContain("{ useTasksStore } from '../stores/tasks' (nog te schrijven)")
+  })
+})

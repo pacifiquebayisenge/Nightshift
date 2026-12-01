@@ -65,7 +65,7 @@ export default defineEventHandler(async (event) => {
         const criteria = requiredText(body.criteria, 12_000).split('\n').map(line => line.trim()).filter(Boolean)
         const previous = latest.tickets[index]
         if (title !== previous.title || JSON.stringify(criteria) !== JSON.stringify(previous.criteria)) {
-          latest.tickets[index] = { title, criteria }
+          latest.tickets[index] = { ...previous, title, criteria }
           db.prepare('UPDATE builds SET tickets = ? WHERE id = ?').run(JSON.stringify(latest.tickets), latest.id)
           db.prepare('DELETE FROM ticket_runs WHERE build_id = ? AND ticket_index = ?').run(latest.id, index)
           log(id, 'Ticket aangepast: ' + title)

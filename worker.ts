@@ -8,31 +8,55 @@ import { gpuLimit, installGpuSafety } from './shared/gpu-limit.ts'
 import { loadConfig } from './shared/config.ts'
 import { syncPullRequests } from './shared/pr-gate.ts'
 import { resumeQueue } from './shared/resume.ts'
+import { isTicketList, lintAll, normalizeTicket } from './shared/ticket-quality.ts'
 
 const ticketSchema = {
   type: 'array', minItems: 1, maxItems: 30,
   items: {
-    type: 'object', required: ['title', 'criteria'],
+    type: 'object', required: ['title', 'criteria', 'files'],
     properties: {
       title: { type: 'string', minLength: 1, maxLength: 160 },
-      criteria: { type: 'array', minItems: 1, items: { type: 'string', minLength: 1 } },
+      criteria: { type: 'array', minItems: 1, maxItems: 4, items: { type: 'string', minLength: 1, maxLength: 240 } },
+      files: {
+        type: 'array', minItems: 1, maxItems: 3,
+        items: { type: 'object', required: ['path', 'purpose'], properties: {
+          path: { type: 'string' }, purpose: { type: 'string' }, exports: { type: 'array', items: { type: 'string' } },
+        } },
+      },
     },
   },
 }
+
+const pmRules = 'Projectstructuur (Nuxt 4, TypeScript, Pinia, Vitest): app/pages/<naam>.vue (een scherm, dun, maximaal 60 regels), app/components/<Naam>.vue, app/stores/<naam>.ts (Pinia, export const useNaamStore), app/composables/useNaam.ts, lib/<naam>.ts (pure functies), shared/<naam>.ts (types die app en server delen), server/api/<naam>.get.ts. Paden beginnen altijd met app/, lib/, shared/ of server/. Nooit store/ of pages/ aan de reporoot. ' +
+  'Regels voor elk ticket: (1) het ticket levert één onderdeel en 1 tot 3 bestanden, elk maximaal 150 regels; (2) een pagina, een store en een component horen in aparte tickets, in die volgorde: eerst shared types en lib/store, dan componenten, als laatste de pagina die ze gebruikt; (3) geef in files elk bestand met exact pad, een doel van één zin en de exportnamen die andere bestanden gebruiken (een type dat meerdere bestanden delen wordt geëxporteerd door het bestand dat het definieert); (4) noem bestanden en namen die vorige tickets al maakten en gebruik die opnieuw in plaats van nieuwe te verzinnen; (5) elk acceptatiecriterium is een enkele toetsbare zin over zichtbaar gedrag of een functieresultaat, met concrete namen en waarden, en bevat geen woorden als goed, correct, snel, etc. of bijvoorbeeld; (6) opslag in de browser is localStorage, en omdat Nuxt ook op de server rendert wordt localStorage alleen gelezen en geschreven in de browser (onMounted of import.meta.client), nooit tijdens het opzetten van de store; (7) schrijf geen vage criteria zoals zonder crashen of zonder foutmeldingen; zeg welke tekst of welk resultaat verschijnt; (8) een ticket steunt alleen op tickets die eerder in de lijst staan. Maak liever 10 kleine tickets dan 4 grote. Schrijf in de taal van de productbrief.'
 
 async function plan(build: { id: string; project_id: string; brief: string }) {
   const trace = { agent: 'Project Manager', projectId: build.project_id }
   activity(trace.agent, trace.projectId, 'Pakt goedgekeurde brief op voor ticketplanning.')
   try {
     if (!hasBriefBody(build.brief)) throw new Error('Deze productbrief heeft geen uitgewerkte inhoud. Heropen de brief en vul de eisen aan.')
-    const tickets = await ask(
-      'Je bent de Project Manager van Night Shift. Zet de goedgekeurde brief om in concrete tickets, in uitvoeringsvolgorde. Maak de tickets klein: één ticket is één samenhangend onderdeel dat een ontwikkelaar met een klein taalmodel in 1 tot 3 korte bestanden (elk maximaal 150 regels) kan bouwen, zoals één component, één store, één API-route of één dunne pagina. Eén ticket bevat nooit een pagina én een store én meerdere componenten tegelijk: begin met de store of logica, bouw daarna de componenten en pas daarna de pagina die ze samenbrengt, elk als eigen ticket. Splits grote onderdelen liever in meerdere tickets. Maak liever 10 kleine tickets dan 4 grote. De app gebruikt Nuxt file-based routing: elk scherm is een eigen pagina in app/pages, dus plan elke pagina als apart ticket. Geef per ticket een titel en maximaal 4 toetsbare acceptatiecriteria. Schrijf in de taal van de productbrief.',
-      { brief: build.brief }, ticketSchema, { trace },
+    const trace0 = { trace }
+    const draft: unknown = await ask(
+      'Je bent de Project Manager van Night Shift. Zet de goedgekeurde brief om in concrete tickets, in uitvoeringsvolgorde. De tickets worden uitgevoerd door een klein taalmodel van 9 miljard parameters dat één bestand tegelijk schrijft en maar een klein contextvenster heeft. Alles wat het moet weten staat dus in het ticket. ' + pmRules,
+      { brief: build.brief }, ticketSchema, trace0,
     )
-    if (!Array.isArray(tickets) || !tickets.length || tickets.length > 30 || !tickets.every(
-      ticket => typeof ticket?.title === 'string' && ticket.title.trim() && Array.isArray(ticket.criteria)
-        && ticket.criteria.length > 0 && ticket.criteria.every((criterion: unknown) => typeof criterion === 'string' && criterion.trim()),
-    )) throw new Error('De planner gaf ongeldige tickets terug.')
+    if (!isTicketList(draft)) throw new Error('De planner gaf ongeldige tickets terug.')
+    let current = draft.map(normalizeTicket)
+    // Kritische ronde: de PM beoordeelt zijn eigen plan met de regels en de gevonden problemen en verbetert het. Maximaal drie rondes.
+    for (let round = 1; round <= 3; round++) {
+      const problems = lintAll(current)
+      if (!problems.length) break
+      activity(trace.agent, trace.projectId, 'Kritische controle ronde ' + round + ': ' + problems.length + ' punt(en) om te verbeteren.')
+      const revised = await ask(
+        'Je bent de kritische reviewer van de Project Manager. Verbeter de ticketlijst. Los elk gevonden probleem op: splits te grote tickets, corrigeer paden, maak criteria concreet en toetsbaar, en houd de volgorde zo dat een ticket alleen op eerdere tickets steunt. Behoud wat goed is en voeg niets toe dat niet in de brief staat. ' + pmRules,
+        { brief: build.brief, tickets: current, problemen: problems }, ticketSchema, trace0,
+      )
+      if (!isTicketList(revised)) break
+      current = revised.map(normalizeTicket)
+    }
+    const remaining = lintAll(current)
+    if (remaining.length) activity(trace.agent, trace.projectId, 'Na de kritische controle blijven ' + remaining.length + ' opmerking(en) staan: ' + remaining.slice(0, 3).join(' | ').slice(0, 400))
+    const tickets = current
     transaction(() => {
       const updated = db.prepare("UPDATE builds SET status = 'planned', tickets = ? WHERE id = ? AND status = 'queued'")
         .run(JSON.stringify(tickets), build.id)

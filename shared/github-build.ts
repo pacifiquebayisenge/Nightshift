@@ -9,10 +9,11 @@ import { ModelFailure } from './failures.ts'
 import { activity, withHeartbeat } from './activity.ts'
 import { db } from './db.ts'
 import { imageFor, packageJsonFor, readExtra, resolveExtra, availableFor, type Extra } from './packages.ts'
+import { normalizePath, normalizeTicket } from './ticket-quality.ts'
 import { allowed, availablePackages, rootFiles, sourceDirectories, dependencies, tsconfigJson, implementationPrompt, maxFileChars, pnpmVersion, startInstructions, testPrompt, vitestConfig, type PlannedFile } from './build-config.ts'
 import {
   assertionSources, cleanDiagnostics, cleanGenerated, cleanOutput, errorSignature, feedbackFor, filesAt, fixRootLibImports,
-  precheck, pureTypeScript, repairTargets, sourcePaths,
+  exportContract, precheck, pureTypeScript, repairTargets, sourcePaths,
   stripSelfImports,
 } from './build-checks.ts'
 
@@ -196,7 +197,7 @@ export async function buildOnGitHub(input: {
           [
             'Ticket: ' + JSON.stringify(ticket).slice(0, 1800),
             'Je schrijft NU alleen dit bestand: ' + file.path + '. Andere bestanden hieronder zijn alleen ter referentie en mogen niet gekopieerd worden.\nTe schrijven bestand en exports: ' + JSON.stringify(file).slice(0, 800),
-            'Geplande paden: ' + files.map(entry => entry.path).join(', '),
+            'Imports en exports (gebruik exact deze importpaden en namen, verzin niets anders):\n' + await exportContract(workspace, file.path, files),
             'Foutuitvoer:\n' + feedbackFor(file.path, feedback).slice(0, 1800),
             ...(previous && diffFor(previous.diff, file.path) ? ['Vorige poging voor ' + file.path + ' (diff, alleen ter informatie):\n' + diffFor(previous.diff, file.path).slice(0, Math.min(6000, Math.floor(contextTokens * 0.5)))] : []),
             context,
@@ -512,6 +513,14 @@ async function planImplementation(
   options: Parameters<typeof ask>[3],
   report: (message: string) => void,
 ): Promise<{ files: PlannedFile[]; added: Extra }> {
+  // De PM heeft de bestanden al bepaald en gecontroleerd. Gebruik die direct: dat is sneller en consistenter dan opnieuw plannen.
+  const fromTicket = (ticket as { files?: PlannedFile[] }).files
+  if (Array.isArray(fromTicket) && fromTicket.length >= 1 && fromTicket.length <= 3 && fromTicket.every(file => typeof file?.path === 'string' && typeof file.purpose === 'string'
+    && allowed(normalizePath(file.path)) && !file.path.startsWith('tests/') && (!rootFiles.includes(normalizePath(file.path)) || /config|instelling|poort|module/i.test(JSON.stringify(ticket))))) {
+    const files = normalizeTicket({ title: '', criteria: [], files: fromTicket }).files!.map(file => ({ path: file.path, purpose: file.purpose, exports: Array.isArray(file.exports) ? file.exports.filter(name => typeof name === 'string') : [] }))
+    report('Bestandenplan uit het ticket: ' + files.map(file => file.path).join(', '))
+    return { files, added: {} }
+  }
   let feedback = ''
   const schema = { type: 'object', required: ['files'], properties: { files: {
     type: 'array', minItems: 1, maxItems: 3, items: { type: 'object', required: ['path', 'purpose'], properties: {
@@ -528,7 +537,7 @@ async function planImplementation(
     const lookup = await resolveExtra(requested, extra)
     if (lookup.problems.length) {
       feedback = 'Pakketten geweigerd: ' + lookup.problems.join(' ') + ' Plan zonder deze pakketten.'
-    } else if (!Array.isArray(files) || files.length < 1 || files.length > 4) {
+    } else if (!Array.isArray(files) || files.length < 1 || files.length > 3) {
       feedback = 'Geef een lijst met 1 tot 3 kleine implementatiebestanden. Is het ticket te groot, plan dan alleen het eerste samenhangende deel.'
     } else if (files.some(file => typeof file?.path !== 'string' || !allowed(file.path) || file.path.startsWith('tests/'))) {
       feedback = 'Gebruik alleen paden in app/, lib/, server/, shared/ of public/ (.ts, .vue, .scss, .css, .json of .svg), of nuxt.config.ts en app.config.ts, zonder ./ ervoor. API-routes zijn .ts-bestanden in server/api.'
