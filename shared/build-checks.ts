@@ -259,3 +259,12 @@ export async function assertionSources(workspace: string, files: PlannedFile[], 
   return candidates.filter(({ path }) => [...imported].some(specifier =>
     [specifier, specifier + '.ts', specifier + '/index.ts', specifier.replace(/\.js$/, '.ts')].includes(path)))
 }
+
+// Een bestand dat zichzelf importeert is altijd fout. Haal die imports weg, zodat de ontbrekende export zichtbaar wordt.
+export function stripSelfImports(path: string, source: string) {
+  const own = path.replace(/\.(?:m?js|ts|vue)$/, '')
+  return source.replace(/^[ \t]*import\s+(?:type\s+)?[^'"\n;]*?\s*from\s*(['"])([^'"\n]+)\1;?[ \t]*\n?/gm, (line, _quote: string, specifier: string) => {
+    const target = localTarget(path, specifier)
+    return target !== null && target.replace(/\.(?:m?js|ts|vue)$/, '') === own ? '' : line
+  })
+}

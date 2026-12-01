@@ -13,6 +13,7 @@ import { allowed, availablePackages, rootFiles, sourceDirectories, dependencies,
 import {
   assertionSources, cleanDiagnostics, cleanGenerated, cleanOutput, errorSignature, feedbackFor, filesAt, fixRootLibImports,
   precheck, pureTypeScript, repairTargets, sourcePaths,
+  stripSelfImports,
 } from './build-checks.ts'
 
 // Deze functies leven nu in build-checks.ts en build-config.ts. Ze blijven hier bereikbaar voor bestaande imports.
@@ -214,7 +215,9 @@ export async function buildOnGitHub(input: {
         }
         const destination = join(workspace, file.path)
         await mkdir(resolve(destination, '..'), { recursive: true })
-        await writeFile(destination, output)
+        const withoutSelf = stripSelfImports(file.path, output)
+        if (withoutSelf !== output) report(file.path + ' · import van het bestand zelf verwijderd.')
+        await writeFile(destination, withoutSelf)
         report(file.path + ' geschreven (' + output.length + ' tekens).')
       }
       await fixRootLibImports(workspace, pending, report)

@@ -138,3 +138,12 @@ describe('Pinia als basis', () => {
     expect(withPinia(done)).toBe(done)
   })
 })
+
+describe('zelf-imports', () => {
+  it('verwijdert imports van het bestand zelf en laat de rest staan', async () => {
+    const { stripSelfImports } = await import('../shared/build-checks.ts')
+    const source = "import { defineStore } from 'pinia'\nimport { useTasksStore } from '../stores/tasks'\nimport { other } from './other'\nexport const x = 1\n"
+    expect(stripSelfImports('app/stores/tasks.ts', source)).toBe("import { defineStore } from 'pinia'\nimport { other } from './other'\nexport const x = 1\n")
+    expect(stripSelfImports('app/stores/tasks.ts', "import { a } from '~/stores/tasks.ts'\nexport const b = 1\n")).toBe('export const b = 1\n')
+  })
+})
