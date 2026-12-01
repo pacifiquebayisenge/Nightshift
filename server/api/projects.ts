@@ -1,5 +1,5 @@
 import { activity } from '../../shared/activity'
-import { hasBriefBody } from '../../shared/brief'
+import { composeBrief, hasBriefBody, lintBrief, type BriefFields } from '../../shared/brief'
 import { randomUUID } from 'node:crypto'
 import { db, log, project, transaction } from '../../shared/db'
 import { ask, type ChatMessage } from '../../shared/model'
@@ -136,12 +136,20 @@ export default defineEventHandler(async (event) => {
     })
   }
 
-  if (body.action !== 'chat') fail(400, 'Onbekende actie.')
-  const message = requiredText(body.message, 8000)
+  const regenerate = body.action === 'regenerate-brief'
+  if (body.action !== 'chat' && !regenerate) fail(400, 'Onbekende actie.')
+  const notes = typeof body.notes === 'string' ? body.notes.trim().slice(0, 2000) : ''
+  const message = regenerate ? 'Brief opnieuw genereren' + (notes ? ': ' + notes : '') : requiredText(body.message, 8000)
   const messages: ChatMessage[] = [...current.messages, { role: 'user', content: message }]
   // Keep legacy incomplete replies visible in the UI, but out of the model conversation.
   const history = messages.filter(entry => entry.role !== 'assistant' || !entry.content.trimEnd().endsWith(':'))
-  const result = await getProductReply(id, { title: current.title, brief: current.brief }, history)
+  if (regenerate) {
+    // De opdracht aan de PM is uitgebreider dan de regel die de gebruiker in het gesprek ziet.
+    const base = typeof body.brief === 'string' && body.brief.trim() ? body.brief.trim().slice(0, 24000) : current.brief ?? ''
+    history[history.length - 1] = { role: 'user', content: 'Schrijf de productbrief opnieuw, preciezer en completer, op basis van het gesprek en de huidige brief hieronder. Voeg gegevensmodel, schermen en regels toe, maak elke eis toetsbaar en haal vage formuleringen weg.'
+      + (notes ? ' Aanvullende wens van de gebruiker: ' + notes : '') + (base ? '\n\nHuidige brief:\n' + base : '') }
+  }
+  const result = await getProductReply(id, { title: current.title, brief: current.brief }, history, regenerate)
   const text = result.text.trim()
   return transaction(() => {
     if (project(id)?.revision !== current.revision || project(id)?.build) fail(409, 'Het project is intussen gewijzigd.')
@@ -163,26 +171,32 @@ function requiredText(value: unknown, max: number) {
   return value.trim()
 }
 
-async function getProductReply(projectId: string, context: object, history: ChatMessage[]) {
+async function getProductReply(projectId: string, context: object, history: ChatMessage[], force = false) {
   const instructions = [
     'Je bent de Product Manager voor de app in de projectgegevens. Gebruik de taal van de gebruiker.',
-    'Als een belangrijke keuze nog openstaat, kies question en zet één concrete vraag in question.',
-    'Zodra de kern duidelijk is, kies brief. Zet het doel in goal, de gebruikersflows in flows en de toetsbare acceptatiecriteria in criteria.',
-    'Gebruik korte afzonderlijke zinnen. Bij question mogen goal, flows en criteria leeg zijn. Bij brief mag question leeg zijn.',
+    'Elk project begint met een lege Nuxt-app. Beschrijf daarom de hele app die gebouwd moet worden, niet alleen een uitbreiding op iets dat al bestaat.',
+    'De brief wordt door een klein taalmodel omgezet in tickets en code. Alles moet dus exact en toetsbaar zijn. Gebruik concrete namen, veldtypes, routes en letterlijke teksten tussen aanhalingstekens. Schrijf geen vage woorden zoals visueel, mogelijk, eventueel, duidelijk, mooi, snel of bijvoorbeeld.',
+    'Als een belangrijke keuze nog openstaat (wat de app doet, welke gegevens bewaard worden, hoe de gebruiker iets doet), kies question en zet één concrete vraag in question.',
+    'Zodra de kern duidelijk is, kies brief en vul alle velden in: goal (één zin), dataModel (elke entiteit met veldnamen en types), screens (per scherm de route en de inhoud), flows (korte zinnen met gebruikersactie en zichtbaar resultaat), rules (opslag in localStorage met de sleutel, validatie met de exacte foutteksten, lege toestand, wat verlopen betekent, tijdzone), criteria (minstens 4 toetsbare criteria met exacte teksten of waarden) en outOfScope (wat bewust niet gebouwd wordt).',
+    'Maak de brief klein en haalbaar: liever een compacte, volledig uitgewerkte app dan veel halve functies. Gebruik korte afzonderlijke zinnen. Bij question mogen de lijsten leeg zijn. Bij brief mag question leeg zijn.',
     'Behoud de reeds afgesproken eisen en verwerk nieuwe feedback.',
-  ].join(' ')
+    force ? 'Kies nu altijd brief en geen question: vul zelf redelijke keuzes in waar iets ontbreekt.' : '',
+  ].filter(Boolean).join(' ')
   const list = { type: 'array', maxItems: 12, items: { type: 'string', maxLength: 600 } }
   const schema = {
     type: 'object',
-    required: ['kind', 'question', 'goal', 'flows', 'criteria'],
+    required: ['kind', 'question', 'goal', 'dataModel', 'screens', 'flows', 'rules', 'criteria', 'outOfScope'],
     properties: {
       kind: { enum: ['question', 'brief'] },
       question: { type: 'string', maxLength: 500 },
       goal: { type: 'string', maxLength: 600 },
-      flows: list,
-      criteria: list,
+      dataModel: list, screens: list, flows: list, rules: list, criteria: list, outOfScope: list,
     },
   }
+  const fieldsOf = (result: Record<string, unknown> | null): BriefFields => ({
+    goal: cleanLine(result?.goal, 600), dataModel: cleanList(result?.dataModel), screens: cleanList(result?.screens), flows: cleanList(result?.flows),
+    rules: cleanList(result?.rules), criteria: cleanList(result?.criteria), outOfScope: cleanList(result?.outOfScope),
+  })
 
   const trace = { agent: 'Product Manager', projectId }
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -195,17 +209,25 @@ async function getProductReply(projectId: string, context: object, history: Chat
       fail(502, 'Ollama gaf geen bruikbaar antwoord. Controleer de server en het model en probeer opnieuw.')
     }
 
-    const result = reply as { kind?: unknown; question?: unknown; goal?: unknown; flows?: unknown; criteria?: unknown } | null
+    const result = reply as Record<string, unknown> | null
     const question = cleanLine(result?.question, 500)
-    if (result?.kind === 'question' && question.split(/\s+/).length >= 4) {
+    if (!force && result?.kind === 'question' && question.split(/\s+/).length >= 4) {
       return { kind: 'question' as const, text: question.endsWith('?') ? question : question.replace(/[.!]+$/, '') + '?' }
     }
-    const goal = cleanLine(result?.goal, 600)
-    const flows = cleanList(result?.flows)
-    const criteria = cleanList(result?.criteria)
-    if (result?.kind === 'brief' && goal && flows.length && criteria.length) {
-      const text = ['## Doel', goal, '', '## Gebruikersflows', ...flows.map(item => '- ' + item),
-        '', '## Acceptatiecriteria', ...criteria.map(item => '- ' + item)].join('\n')
+    let fields = fieldsOf(result)
+    if ((result?.kind === 'brief' || force) && fields.goal && fields.flows.length && fields.criteria.length) {
+      // Kritische ronde: de PM verbetert zijn eigen brief zolang hij te vaag is. Maximaal twee rondes.
+      for (let round = 1; round <= 2; round++) {
+        const problems = lintBrief(fields)
+        if (!problems.length) break
+        activity(trace.agent, projectId, 'Kritische controle van de brief, ronde ' + round + ': ' + problems.length + ' punt(en).')
+        try {
+          const revised = fieldsOf(await ask(instructions + ' Je bent nu de kritische reviewer van je eigen brief. Verbeter de brief en los alle problemen op. Kies brief en laat geen eis uit de huidige brief weg.',
+            { ...context, huidigeBrief: fields, problemen: problems }, schema, { history: [], think: false, trace }) as Record<string, unknown> | null)
+          if (revised.goal && revised.flows.length && revised.criteria.length && lintBrief(revised).length <= problems.length) fields = revised
+        } catch { break }
+      }
+      const text = composeBrief(fields)
       if (hasBriefBody(text)) return { kind: 'brief' as const, text }
     }
   }

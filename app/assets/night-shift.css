@@ -122,6 +122,8 @@ h2 { display: flex; align-items: center; gap: .65rem; font-weight: 750; }
 
 .worker-bar { display: flex; align-items: center; flex-wrap: wrap; gap: .65rem; padding: .55rem .8rem; border-radius: .75rem; background: rgba(127, 127, 127, .12); font-size: .9rem; }
 .worker-hint { flex-basis: 100%; opacity: .85; }
+.brief-regenerate { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+.brief-regenerate .input { flex: 1 1 14rem; }
 .board-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .65rem; }
 .chat-content { display: grid; gap: .75rem; }
 .chat-scroll { height: clamp(13rem, 43dvh, 25rem); overflow-y: auto; overscroll-behavior: contain; padding: .2rem .45rem .2rem .2rem; }

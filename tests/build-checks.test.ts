@@ -242,3 +242,28 @@ describe('minimum aantal tickets', () => {
     expect(lintAll(one, '- één eis')).toEqual([])
   })
 })
+
+describe('briefkwaliteit', () => {
+  it('keurt de vage brief van het todo-project af en laat een uitgewerkte brief door', async () => {
+    const { lintBrief, composeBrief } = await import('../shared/brief.ts')
+    const vague = lintBrief({ goal: 'Bied functionaliteit toe om deadlines toe te voegen aan taken.', dataModel: [], screens: [],
+      flows: ['App start -> Popup tonen als er verlopen taken zijn'], rules: [],
+      criteria: ['Taken met een verlopen deadline worden visueel omringd door een pastel rood frame.'], outOfScope: [] })
+    const text = vague.join('\n')
+    expect(text).toMatch(/gegevensmodel/i)
+    expect(text).toMatch(/schermen/i)
+    expect(text).toMatch(/pijlenketen/)
+    expect(text).toMatch(/Vage formulering/)
+    const good = {
+      goal: 'Een takenlijst waarin elke taak een deadline heeft en verlopen taken rood zijn.',
+      dataModel: ['Task: id (string), title (string, 1-80 tekens), deadline (ISO-datum), done (boolean)'],
+      screens: ['/ : lijst met taken, knop "Nieuwe taak" en formulier met titel en deadline'],
+      flows: ['De gebruiker vult "Boodschappen" en een datum in de toekomst in en klikt "Toevoegen"; de taak staat bovenaan de lijst.'],
+      rules: ['Taken staan in localStorage onder de sleutel "tasks"; een taak is verlopen als deadline < nu.', 'Een datum in het verleden geeft de foutmelding "Kies een datum in de toekomst".'],
+      criteria: ['Bij een datum in het verleden verschijnt "Kies een datum in de toekomst" en wordt de taak niet toegevoegd.', 'Een verlopen taak heeft de CSS-klasse "overdue" met achtergrond #ffd6d6.', 'Bij het openen met een verlopen taak toont de popup "😢 Je hebt 1 gemiste deadline".', 'De knop "Sluiten" sluit de popup en toont de lijst.'],
+      outOfScope: ['Gebruikersaccounts en synchronisatie'],
+    }
+    expect(lintBrief(good)).toEqual([])
+    expect(composeBrief(good)).toContain('## Gegevensmodel')
+  })
+})

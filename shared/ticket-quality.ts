@@ -67,8 +67,17 @@ export function lintTicket(ticket: PlannedTicket): string[] {
 
 // Een brief met veel eisen kan niet in één ticket. Elk ticket mag ongeveer drie eisen dekken.
 export function minimumTickets(brief: string) {
-  const items = brief.split('\n').filter(line => /^\s*(?:[-*•]|\d+[.)])\s+\S/.test(line)).length
-  return items >= 4 ? Math.max(2, Math.ceil(items / 3)) : 1
+  // Tel de eisen in flows, schermen en criteria. Zonder kopjes telt elke opsomming.
+  let counting = false
+  let sections = false
+  let items = 0
+  let all = 0
+  for (const line of brief.split('\n')) {
+    if (/^#+\s/.test(line)) { sections = true; counting = /flows|schermen|acceptatie/i.test(line); continue }
+    if (/^\s*(?:[-*•]|\d+[.)])\s+\S/.test(line)) { all++; if (counting) items++ }
+  }
+  const count = sections && items ? items : all
+  return count >= 4 ? Math.max(2, Math.ceil(count / 3)) : 1
 }
 
 export function lintAll(tickets: PlannedTicket[], brief = '') {

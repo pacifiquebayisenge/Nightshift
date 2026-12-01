@@ -209,3 +209,9 @@ gegooide fout), de configuratie en de Ollama-foutclassificatie.
 - Na `pnpm worker` begint de worker **gepauzeerd**. Druk in het dashboard op **Start** (of start met `pnpm worker --start`, of `NIGHTSHIFT_AUTOSTART=1`). Planning van een nieuwe brief draait ook zonder Start.
 - **Pauzeer na dit ticket**: het lopende ticket wordt afgemaakt, daarna pakt de worker niets meer op.
 - **Afbreken**: stopt het lopende ticket direct (Ollama-aanvraag, Git, Docker), maakt het model vrij, zet de GPU-limiet terug en zet het ticket terug in de wachtrij. Het ticket krijgt de status **Afgebroken** en de overige tickets gaan terug naar Te doen. Er draait dan niets meer. Daarna kies je zelf: **Hervat uitvoering** (het afgebroken ticket en de rest, in volgorde), **één specifiek ticket starten**, tickets **aanpassen** of de **brief heropenen**. Een hervat ticket begint opnieuw vanaf zijn eigen start; klare tickets en de volgorde blijven behouden.
+
+## Productbrief
+
+- De Product Manager schrijft de brief met vaste kopjes: Doel, Gegevensmodel, Schermen, Gebruikersflows, Regels en randgevallen, Acceptatiecriteria en Buiten scope.
+- Een kritische controle zoekt vage formuleringen en ontbrekende onderdelen en laat de PM de brief maximaal twee keer verbeteren.
+- **Brief opnieuw genereren** (naast Start planning) schrijft de brief preciezer opnieuw. Je kunt een wens meegeven; de huidige tekst in het veld wordt als basis gebruikt, ook als je die zelf hebt aangepast.

@@ -99,6 +99,17 @@ function approve() {
   })))
 }
 
+const regenNotes = ref('')
+function regenerateBrief() {
+  activity.value = 'chat'
+  return run(async () => {
+    show(await $fetch<Project>('/api/projects', {
+      method: 'POST', body: { action: 'regenerate-brief', id: selected.value?.id, revision: selected.value?.revision, notes: regenNotes.value, brief: brief.value },
+    }))
+    regenNotes.value = ''
+  }).finally(() => { activity.value = null })
+}
+
 function deleteProject() {
   const project = selected.value
   if (!project || !window.confirm(
@@ -286,6 +297,10 @@ onUnmounted(() => clearInterval(poll))
             <section v-if="selected.brief || selected.build" class="card surface brief-card">
               <h2><span class="section-icon mint"><ClipboardList :size="18" /></span> Productbrief</h2>
               <textarea v-model="brief" class="textarea field" aria-label="Productbrief" rows="10" maxlength="24000" :readonly="!!selected.build" />
+              <div v-if="!selected.build" class="brief-regenerate">
+                <input v-model="regenNotes" class="input field" aria-label="Wat moet beter aan de brief?" placeholder="Wat moet beter? (optioneel)" maxlength="2000">
+                <button class="btn tactile subtle" :disabled="busy" @click="regenerateBrief">{{ busy && activity === 'chat' ? 'Brief genereren…' : 'Brief opnieuw genereren' }}</button>
+              </div>
               <button v-if="!selected.build" class="btn tactile mint" :disabled="busy || !brief.trim()" @click="approve">Start planning <ArrowUpRight :size="17" /></button>
               <button v-else class="btn tactile subtle" :disabled="busy || activeTicket" @click="reopen">Brief heropenen</button>
             </section>
