@@ -5,6 +5,16 @@ import { db, log, project, transaction } from '../../shared/db'
 import { ask, type ChatMessage } from '../../shared/model'
 import { setControl } from '../../shared/control'
 
+// Een lopend ticket blokkeert altijd. Wachtende tickets blokkeren alleen als een draaiende, niet-gepauzeerde worker ze zo oppakt.
+// Bij een gepauzeerde of afwezige worker zijn ze niet bezig: ze gaan dan terug naar Te doen.
+function executionBusy(projectId: string, build: { id: string; runs: { status: unknown }[] }) {
+  if (build.runs.some(run => run.status === 'running')) return true
+  const worker = project(projectId)?.worker
+  if (build.runs.some(run => run.status === 'queued') && worker?.online && !worker.paused) return true
+  db.prepare("DELETE FROM ticket_runs WHERE build_id = ? AND status = 'queued'").run(build.id)
+  return false
+}
+
 export default defineEventHandler(async (event) => {
   if (event.method === 'GET') {
     const { id } = getQuery(event)
@@ -52,7 +62,8 @@ export default defineEventHandler(async (event) => {
     return transaction(() => {
       const latest = project(id)?.build
       if (!latest || latest.id !== body.buildId || latest.status !== 'planned') fail(409, 'De planning is intussen gewijzigd.')
-      if (latest.runs.some(run => run.status === 'queued' || run.status === 'running')) fail(409, 'Wacht tot de uitvoering is gestopt.')
+      if (executionBusy(id, latest)) fail(409, 'Wacht tot de uitvoering is gestopt.')
+      latest.runs = latest.runs.filter(run => run.status !== 'queued')
       const index = body.ticketIndex
       if (body.action === 'execute-all' && body.github && !latest.github) {
         const name = requiredText(body.github.name, 80)
@@ -101,7 +112,7 @@ export default defineEventHandler(async (event) => {
     return transaction(() => {
       const latest = project(id)
       if (!latest?.build || latest.build.id !== body.buildId) fail(409, 'De planning is intussen gewijzigd.')
-      if (latest.build.runs.some(run => run.status === 'queued' || run.status === 'running')) fail(409, 'Wacht tot het ticket is uitgevoerd.')
+      if (executionBusy(id, latest.build)) fail(409, 'Wacht tot het ticket is uitgevoerd, of druk op Afbreken.')
       db.prepare('DELETE FROM ticket_runs WHERE build_id = ?').run(latest.build.id)
       db.prepare('DELETE FROM github_builds WHERE build_id = ?').run(latest.build.id)
       db.prepare('DELETE FROM builds WHERE id = ?').run(latest.build.id)

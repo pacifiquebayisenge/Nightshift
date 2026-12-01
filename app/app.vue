@@ -135,8 +135,9 @@ watch(() => [chatOpen.value, selected.value?.messages.length], async () => {
 })
 
 const runningTicket = computed(() => selected.value?.build?.runs.some(run => run.status === 'running'))
+// Een wachtend ticket telt alleen als bezig als de worker draait en niet gepauzeerd is.
 const activeTicket = computed(() => selected.value?.build?.runs.some(run =>
-  run.status === 'queued' || run.status === 'running',
+  run.status === 'running' || (run.status === 'queued' && !!selected.value?.worker?.online && !selected.value.worker.paused),
 ))
 
 function ticketsIn(column: string) {
@@ -149,7 +150,7 @@ function ticketsIn(column: string) {
 }
 
 // Statussen waarbij het ticket opnieuw gestart mag worden.
-const restartable = ['failed', 'needs-human', 'blocked-infra', 'aborted']
+const restartable = ['failed', 'needs-human', 'blocked-infra', 'aborted', 'queued']
 const hasAborted = computed(() => selected.value?.build?.runs.some(run => run.status === 'aborted'))
 
 // Welke stap van de modelladder loste het ticket op, of hoeveel stappen faalden.
@@ -345,7 +346,7 @@ onUnmounted(() => clearInterval(poll))
                     <span class="loading loading-spinner loading-xs ticket-spinner" aria-hidden="true"></span>
                     Developer werkt aan dit ticket
                   </div>
-                  <p v-else-if="ticket.run?.status === 'queued'" class="ticket-activity" role="status">Wacht op Developer</p>
+                  <p v-else-if="ticket.run?.status === 'queued'" class="ticket-activity" role="status">{{ selected.worker?.online && !selected.worker.paused ? 'Wacht op Developer' : 'Wacht op Start van de worker' }}</p>
                   <p v-else-if="ticket.run?.status === 'aborted'" class="ticket-activity" role="status">Afgebroken · klaar om te hervatten</p>
                   <p v-else-if="ticket.run?.status === 'failed'" class="ticket-activity" role="status">Uitvoering mislukt</p>
                   <p v-else-if="ticket.run?.status === 'needs-human'" class="ticket-activity" role="status">Heeft een mens nodig · {{ ladderNote(ticket.run) }}</p>
@@ -360,7 +361,7 @@ onUnmounted(() => clearInterval(poll))
                     <pre v-if="ticket.run?.result" class="max-h-48 overflow-auto whitespace-pre-wrap text-xs">{{ ticket.run.result }}</pre>
                     <button v-if="selected.build.github && (!ticket.run || restartable.includes(ticket.run.status))" class="btn btn-sm tactile mint"
                       :disabled="busy || activeTicket || !!ticketEdit" @click="ticketAction('execute-ticket', ticket.index)">
-                      {{ ticket.run?.status === 'aborted' ? 'Dit ticket hervatten' : ticket.run ? 'Opnieuw uitvoeren' : 'Voer ticket uit' }}
+                      {{ ticket.run?.status === 'aborted' ? 'Dit ticket hervatten' : ticket.run?.status === 'queued' ? 'Dit ticket starten' : ticket.run ? 'Opnieuw uitvoeren' : 'Voer ticket uit' }}
                     </button>
                     <button v-if="!activeTicket" class="btn btn-sm tactile subtle" :disabled="busy || !!ticketEdit"
                       @click="ticketEdit = { index: ticket.index, title: ticket.title, criteria: ticket.criteria.join('\n') }">Aanpassen</button>
