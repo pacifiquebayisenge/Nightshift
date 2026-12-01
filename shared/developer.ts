@@ -109,7 +109,7 @@ export async function executeTicket() {
     const error = failure as { code?: string; stderr?: string; stdout?: string; message?: string }
     if (failure instanceof AbortedError || wasAborted()) {
       // Afgebroken door de gebruiker: het ticket gaat terug naar de wachtrij en wacht op Start.
-      status = 'queued'
+      status = 'aborted'
       result = 'Afgebroken door de gebruiker.'
     } else result = error.code === 'ENOENT'
       ? 'Een vereiste tool ontbreekt. Controleer Docker, Git en GitHub CLI.'
@@ -120,6 +120,8 @@ export async function executeTicket() {
     db.prepare('UPDATE ticket_runs SET status = ?, workspace = ?, result = ?, attempts = ?, solved_step = ?, pr_url = ? WHERE id = ?')
       .run(status, workspace, result, attempts.length ? JSON.stringify(attempts) : null, solvedStep, status === 'review' ? prUrl : null, id)
     // Elk ticket bouwt voort op het vorige. Na een mislukt ticket heeft doorgaan geen zin, dus de wachtrij pauzeert.
+    // Afbreken pauzeert ook: de overige tickets gaan terug naar Te doen tot de gebruiker kiest wat er gebeurt.
+    if (status === 'aborted') db.prepare("DELETE FROM ticket_runs WHERE build_id = ? AND status = 'queued'").run(run.build_id)
     if (status === 'failed' || status === 'blocked-infra' || status === 'needs-human') {
       const paused = db.prepare("DELETE FROM ticket_runs WHERE build_id = ? AND status = 'queued'").run(run.build_id)
       if (paused.changes) log(projectId, 'Wachtrij gepauzeerd na een fout. Start het mislukte ticket opnieuw wanneer het is opgelost.')
@@ -128,12 +130,12 @@ export async function executeTicket() {
     const solvedBy = solvedStep ? steps.find(attempt => attempt.step === solvedStep) : undefined
     log(projectId, status === 'review'
       ? 'Developer leverde een module en geslaagde tests op voor review' + (solvedBy ? ' (stap ' + solvedBy.step + ': ' + solvedBy.model + ').' : '.')
-      : status === 'queued' ? 'Ticket afgebroken door de gebruiker. Het staat weer in de wachtrij.'
+      : status === 'aborted' ? 'Ticket afgebroken door de gebruiker. Kies hervatten, een ander ticket, een aanpassing of de brief heropenen.'
         : status === 'needs-human' ? 'Geen enkele stap van de modelladder loste het ticket op. Het heeft een mens nodig.'
         : status === 'blocked-infra' ? 'Het ticket is geblokkeerd door een infrastructuurfout (Ollama, Docker of Git). De wachtrij is gepauzeerd.'
           : 'Ticketuitvoering mislukt. Bekijk het ticket voor details.')
   })
-  report(status === 'queued' ? 'Ticket afgebroken. Het staat weer in de wachtrij en wacht op Start.' : status === 'review' ? 'Tests geslaagd. Ticket staat in Review.' : 'Ticketuitvoering ' + status + '. ' + JSON.stringify(result.slice(0, 1000)))
+  report(status === 'aborted' ? 'Ticket afgebroken. De agents zijn gestopt en wachten op jouw keuze in het dashboard.' : status === 'review' ? 'Tests geslaagd. Ticket staat in Review.' : 'Ticketuitvoering ' + status + '. ' + JSON.stringify(result.slice(0, 1000)))
   return true
 }
 

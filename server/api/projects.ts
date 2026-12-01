@@ -85,11 +85,13 @@ export default defineEventHandler(async (event) => {
       } else {
         const pending = all ? latest.tickets.map((_: unknown, number: number) => number) : [index]
         const runnable = pending.filter((number: number) =>
-          !latest.runs.some(run => run.ticket_index === number && !['failed', 'needs-human', 'blocked-infra'].includes(String(run.status))))
+          !latest.runs.some(run => run.ticket_index === number && !['failed', 'needs-human', 'blocked-infra', 'aborted'].includes(String(run.status))))
         if (!runnable.length) fail(409, 'Er zijn geen open tickets om uit te voeren.')
         const queue = db.prepare(`INSERT INTO ticket_runs (id, build_id, ticket_index, status) VALUES (?, ?, ?, 'queued')
           ON CONFLICT (build_id, ticket_index) DO UPDATE SET id = excluded.id, status = 'queued'`)
         for (const number of runnable) queue.run(randomUUID(), latest.id, number)
+        // Een expliciete keuze om te starten of te hervatten heft de pauze op.
+        setControl('paused', '0')
         log(id, runnable.length + ' ticket(s) klaargezet voor de Developer.')
       }
       return project(id)

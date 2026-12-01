@@ -165,3 +165,19 @@ describe('afbreken', () => {
     expect(calls).toEqual(['stap 1', 'unload', 'reset'])
   })
 })
+
+describe('hervatten na afbreken', () => {
+  it('zet een afgebroken ticket en de rest in volgorde terug in de wachtrij', async () => {
+    const { DatabaseSync } = await import('node:sqlite')
+    const { resumeQueue } = await import('../shared/resume.ts')
+    const db = new DatabaseSync(':memory:')
+    db.exec(`CREATE TABLE builds (id TEXT, project_id TEXT, tickets TEXT, status TEXT);
+      CREATE TABLE github_builds (build_id TEXT);
+      CREATE TABLE ticket_runs (id TEXT, build_id TEXT, ticket_index INTEGER, status TEXT, UNIQUE (build_id, ticket_index));
+      INSERT INTO builds VALUES ('b', 'p', '[{},{},{}]', 'planned'); INSERT INTO github_builds VALUES ('b');
+      INSERT INTO ticket_runs VALUES ('r0', 'b', 0, 'done'), ('r1', 'b', 1, 'aborted');`)
+    const result = resumeQueue(db, () => undefined)
+    expect(result[0]?.tickets).toEqual([2, 3])
+    expect(db.prepare("SELECT ticket_index FROM ticket_runs WHERE status = 'queued' ORDER BY ticket_index").all().map(row => row.ticket_index)).toEqual([1, 2])
+  })
+})

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 
-const open = ['failed', 'needs-human', 'blocked-infra']
+const open = ['failed', 'needs-human', 'blocked-infra', 'aborted']
 
 // Na een herstart van de worker: zet alle onafgemaakte tickets van een lopende GitHub-bouw weer in de wachtrij.
 // Eerder mislukte tickets staan voorop, want ze hebben een lager nummer. Tickets in Review wachten op hun PR.

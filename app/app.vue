@@ -149,7 +149,8 @@ function ticketsIn(column: string) {
 }
 
 // Statussen waarbij het ticket opnieuw gestart mag worden.
-const restartable = ['failed', 'needs-human', 'blocked-infra']
+const restartable = ['failed', 'needs-human', 'blocked-infra', 'aborted']
+const hasAborted = computed(() => selected.value?.build?.runs.some(run => run.status === 'aborted'))
 
 // Welke stap van de modelladder loste het ticket op, of hoeveel stappen faalden.
 function ladderNote(run?: { attempts: string | null; solved_step: number | null }) {
@@ -295,7 +296,7 @@ onUnmounted(() => clearInterval(poll))
               <button v-if="selected.build.github && (openTicketCount || activeTicket)" class="btn tactile mint"
                 :disabled="busy || activeTicket || !!ticketEdit" @click="ticketAction('execute-all')">
                 <span v-if="activeTicket" class="loading loading-spinner loading-xs" aria-hidden="true"></span>
-                {{ activeTicket ? 'Uitvoering bezig' : 'Start uitvoering' }}
+                {{ activeTicket ? 'Uitvoering bezig' : hasAborted ? 'Hervat uitvoering' : 'Start uitvoering' }}
               </button>
             </div>
             <div v-if="selected.build.github" class="worker-bar" role="status">
@@ -303,7 +304,8 @@ onUnmounted(() => clearInterval(poll))
                 <strong>Worker:</strong>
                 {{ !selected.worker?.online ? 'niet verbonden (start pnpm worker)' : selected.worker.paused ? 'gepauzeerd' : runningTicket ? 'werkt aan een ticket' : 'wacht op werk' }}
               </span>
-              <button v-if="selected.worker?.online && selected.worker.paused" class="btn btn-sm tactile mint" :disabled="busy" @click="workerAction('worker-start')">Start</button>
+              <span v-if="hasAborted && !activeTicket" class="worker-hint">Afgebroken. Kies: Hervat uitvoering, start één ticket, pas tickets aan of heropen de brief.</span>
+              <button v-if="selected.worker?.online && selected.worker.paused && !hasAborted" class="btn btn-sm tactile mint" :disabled="busy" @click="workerAction('worker-start')">Start</button>
               <button v-if="selected.worker?.online && !selected.worker.paused" class="btn btn-sm tactile subtle" :disabled="busy" @click="workerAction('worker-pause')">Pauzeer na dit ticket</button>
               <button v-if="selected.worker?.online && runningTicket" class="btn btn-sm tactile peach" :disabled="busy" @click="workerAction('worker-abort')">Afbreken</button>
             </div>
@@ -344,6 +346,7 @@ onUnmounted(() => clearInterval(poll))
                     Developer werkt aan dit ticket
                   </div>
                   <p v-else-if="ticket.run?.status === 'queued'" class="ticket-activity" role="status">Wacht op Developer</p>
+                  <p v-else-if="ticket.run?.status === 'aborted'" class="ticket-activity" role="status">Afgebroken · klaar om te hervatten</p>
                   <p v-else-if="ticket.run?.status === 'failed'" class="ticket-activity" role="status">Uitvoering mislukt</p>
                   <p v-else-if="ticket.run?.status === 'needs-human'" class="ticket-activity" role="status">Heeft een mens nodig · {{ ladderNote(ticket.run) }}</p>
                   <p v-else-if="ticket.run?.status === 'blocked-infra'" class="ticket-activity" role="status">Geblokkeerd door infrastructuur (Ollama, Docker of Git)</p>
@@ -357,7 +360,7 @@ onUnmounted(() => clearInterval(poll))
                     <pre v-if="ticket.run?.result" class="max-h-48 overflow-auto whitespace-pre-wrap text-xs">{{ ticket.run.result }}</pre>
                     <button v-if="selected.build.github && (!ticket.run || restartable.includes(ticket.run.status))" class="btn btn-sm tactile mint"
                       :disabled="busy || activeTicket || !!ticketEdit" @click="ticketAction('execute-ticket', ticket.index)">
-                      {{ ticket.run ? 'Opnieuw uitvoeren' : 'Voer ticket uit' }}
+                      {{ ticket.run?.status === 'aborted' ? 'Dit ticket hervatten' : ticket.run ? 'Opnieuw uitvoeren' : 'Voer ticket uit' }}
                     </button>
                     <button v-if="!activeTicket" class="btn btn-sm tactile subtle" :disabled="busy || !!ticketEdit"
                       @click="ticketEdit = { index: ticket.index, title: ticket.title, criteria: ticket.criteria.join('\n') }">Aanpassen</button>
