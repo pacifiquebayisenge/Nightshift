@@ -75,6 +75,10 @@ haalt hij de nieuwe `master` op en maakt hij de branch voor het volgende ticket
 vanaf daar. Als een ticket mislukt, pauzeert de wachtrij. Een PR die je sluit
 zonder merge zet het ticket op "heeft een mens nodig".
 
+Start je de worker opnieuw, dan herstelt hij eerst de volgorde: mislukte tickets
+staan weer vooraan in de wachtrij, gevolgd door de tickets die nog moeten komen.
+Tickets in Review blijven op hun PR wachten.
+
 Test een ticket vóór de merge door zijn branch op te halen:
 
 ```sh

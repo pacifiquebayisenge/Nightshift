@@ -52,3 +52,22 @@ describe('PR-status', () => {
     expect(statusForPullRequest('OPEN')).toBeNull()
   })
 })
+
+describe('hervatten na herstart', () => {
+  it('zet mislukte en ontbrekende tickets in volgorde terug in de wachtrij', async () => {
+    const { DatabaseSync } = await import('node:sqlite')
+    const { resumeQueue } = await import('../shared/resume.ts')
+    const db = new DatabaseSync(':memory:')
+    db.exec(`CREATE TABLE builds (id TEXT, project_id TEXT, status TEXT, tickets TEXT);
+      CREATE TABLE github_builds (build_id TEXT);
+      CREATE TABLE ticket_runs (id TEXT PRIMARY KEY, build_id TEXT, ticket_index INTEGER, status TEXT, UNIQUE (build_id, ticket_index));
+      INSERT INTO builds VALUES ('b', 'p', 'planned', '[{},{},{},{}]'); INSERT INTO github_builds VALUES ('b');
+      INSERT INTO ticket_runs VALUES ('1', 'b', 0, 'done'), ('2', 'b', 1, 'needs-human'), ('3', 'b', 2, 'failed');`)
+    const notes: string[] = []
+    const queued = resumeQueue(db, (_project, message) => notes.push(message))
+    expect(queued[0]!.tickets).toEqual([2, 3, 4])
+    expect(db.prepare("SELECT ticket_index FROM ticket_runs WHERE status = 'queued' ORDER BY ticket_index").all().map(row => row.ticket_index)).toEqual([1, 2, 3])
+    expect(notes[0]).toContain('ticket 2')
+    expect(resumeQueue(db, () => {})).toEqual([])
+  })
+})

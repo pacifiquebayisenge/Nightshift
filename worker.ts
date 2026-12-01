@@ -7,6 +7,7 @@ import { ask, unloadCurrent } from './shared/model.ts'
 import { gpuLimit, installGpuSafety } from './shared/gpu-limit.ts'
 import { loadConfig } from './shared/config.ts'
 import { syncPullRequests } from './shared/pr-gate.ts'
+import { resumeQueue } from './shared/resume.ts'
 
 const ticketSchema = {
   type: 'array', minItems: 1, maxItems: 30,
@@ -67,6 +68,10 @@ const config = loadConfig()
 console.log('Night Shift luistert naar goedgekeurde bouwopdrachten.')
 console.log('Ollama: ' + (process.env.OLLAMA_URL ?? 'http://127.0.0.1:11434') + ' · modelladder: ' + config.ladder.steps.map(step => step.model + '@' + step.contextTokens + (step.raisedGpuLimit ? '+GPU' : '')).join(' → '))
 console.log('GPU-limiet: ' + (gpuLimit.active ? 'actief (max ' + config.gpuLimit.limitMb + ' MB, wordt altijd teruggezet)' : 'uit') + ' · Stop met Ctrl+C.')
+// Na een herstart eerst de volgorde van de tickets herstellen: mislukte tickets komen weer vooraan.
+for (const resumed of resumeQueue(db, (projectId, message) => { log(projectId, message); activity('Developer', projectId, message) })) {
+  console.log('Hervat: tickets ' + resumed.tickets.join(', ') + ' staan weer in de wachtrij, in volgorde.')
+}
 let idleSince = Date.now()
 let lastIdleNotice = 0
 let lastPrCheck = 0
