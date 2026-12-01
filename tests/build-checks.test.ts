@@ -88,7 +88,7 @@ describe('nuxt.config.ts', () => {
     expect(await precheck(good, plan('nuxt.config.ts'), plan('nuxt.config.ts'))).toEqual([])
     const noPort = await project({ 'nuxt.config.ts': 'export default defineNuxtConfig({})\n' })
     expect((await precheck(noPort, plan('nuxt.config.ts'), plan('nuxt.config.ts')))[0]!.message).toContain('3000')
-    const modules = await project({ 'nuxt.config.ts': "export default defineNuxtConfig({ modules: ['@pinia/nuxt'], devServer: { port: 3000 } })\n" })
+    const modules = await project({ 'nuxt.config.ts': "export default defineNuxtConfig({ modules: ['@vueuse/nuxt'], devServer: { port: 3000 } })\n" })
     expect((await precheck(modules, plan('nuxt.config.ts'), plan('nuxt.config.ts')))[0]!.message).toContain('modules')
   })
 })
@@ -106,25 +106,35 @@ describe('extra pakketten', () => {
     const { resolveExtra } = await import('../shared/packages.ts')
     const now = Date.parse('2026-12-01')
     const lookup = async (name: string) => ({
-      pinia: { version: '3.0.4', created: '2019-01-01T00:00:00Z' },
-      '@pinia/nuxt': { version: '0.11.2', created: '2022-01-01T00:00:00Z' },
+      dayjs: { version: '1.11.19', created: '2019-01-01T00:00:00Z' },
+      '@vueuse/nuxt': { version: '14.0.0', created: '2022-01-01T00:00:00Z' },
       fresh: { version: '1.0.0', created: '2026-11-25T00:00:00Z' },
       old: { version: '1.0.0', created: '2015-01-01T00:00:00Z', deprecated: 'gebruik iets anders' },
     } as Record<string, { version: string; created: string; deprecated?: string }>)[name] ?? null
-    const result = await resolveExtra([{ name: 'pinia' }, { name: '@pinia/nuxt' }, { name: 'zod' }, { name: 'fresh' }, { name: 'old' }, { name: 'bestaat-niet' }, { name: 'Bad Name' }], {}, lookup, now)
-    expect(result.added).toEqual({ pinia: '3.0.4', '@pinia/nuxt': '0.11.2' })
+    const result = await resolveExtra([{ name: 'dayjs' }, { name: '@vueuse/nuxt' }, { name: 'zod' }, { name: 'pinia' }, { name: 'fresh' }, { name: 'old' }, { name: 'bestaat-niet' }, { name: 'Bad Name' }], {}, lookup, now)
+    expect(result.added).toEqual({ dayjs: '1.11.19', '@vueuse/nuxt': '14.0.0' })
     expect(result.problems).toHaveLength(4)
   })
   it('leest extra pakketten uit package.json en laat ze toe in imports en modules', async () => {
     const { packageJsonFor, readExtra } = await import('../shared/packages.ts')
     const root = await project({
-      'package.json': packageJsonFor({ pinia: '3.0.4', '@pinia/nuxt': '0.11.2' }),
-      'nuxt.config.ts': "export default defineNuxtConfig({ modules: ['@pinia/nuxt'], devServer: { host: 'localhost', port: 3000 } })\n",
-      'app/store.ts': "import { defineStore } from 'pinia'\nexport const useA = defineStore('a', () => ({}))\n",
+      'package.json': packageJsonFor({ dayjs: '1.11.19', '@vueuse/nuxt': '14.0.0' }),
+      'nuxt.config.ts': "export default defineNuxtConfig({ modules: ['@vueuse/nuxt'], devServer: { host: 'localhost', port: 3000 } })\n",
+      'app/store.ts': "import dayjs from 'dayjs'\nexport const useA = dayjs\n",
     })
-    expect(await readExtra(root)).toEqual({ pinia: '3.0.4', '@pinia/nuxt': '0.11.2' })
+    expect(await readExtra(root)).toEqual({ dayjs: '1.11.19', '@vueuse/nuxt': '14.0.0' })
     expect(await precheck(root, plan('nuxt.config.ts', 'app/store.ts'), plan('nuxt.config.ts', 'app/store.ts'))).toEqual([])
-    const bare = await project({ 'app/store.ts': "import { defineStore } from 'pinia'\nexport const useA = defineStore('a', () => ({}))\n" })
+    const bare = await project({ 'app/store.ts': "import dayjs from 'dayjs'\nexport const useA = dayjs\n" })
     expect((await precheck(bare, plan('app/store.ts'), plan('app/store.ts')))[0]!.message).toContain('extra pakket')
+  })
+})
+
+describe('Pinia als basis', () => {
+  it('voegt de module toe aan een bestaande nuxt.config.ts', async () => {
+    const { withPinia } = await import('../shared/github-build.ts')
+    expect(withPinia("export default defineNuxtConfig({\n  devServer: { port: 3000 },\n})\n")).toContain("modules: ['@pinia/nuxt']")
+    expect(withPinia("export default defineNuxtConfig({ modules: ['x'] })")).toContain("modules: ['@pinia/nuxt', 'x']")
+    const done = "export default defineNuxtConfig({ modules: ['@pinia/nuxt'] })"
+    expect(withPinia(done)).toBe(done)
   })
 })

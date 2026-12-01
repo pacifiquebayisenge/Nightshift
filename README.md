@@ -73,6 +73,10 @@ dan in Review en de worker wacht.
 Het model mag een volledige Nuxt 4-app bouwen: `app/` (pages, components, layouts,
 middleware, plugins, composables, assets met SCSS), `server/` (API-routes),
 `shared/`, `lib/`, `public/` (SVG, JSON) en `nuxt.config.ts` of `app.config.ts`.
+Pinia (`pinia` en `@pinia/nuxt`) zit standaard in elke gebouwde app. Stores staan in
+`app/stores`. Night Shift voegt de module ook toe aan `nuxt.config.ts` van repo's die vóór
+Pinia zijn gemaakt.
+
 `nuxt.config.ts` moet `devServer` op `localhost:3000` houden. Modules mogen alleen
 als het pakket in `package.json` staat. `package.json` bevat de basispakketten van
 Night Shift plus de extra pakketten van het project. `tsconfig.json` en

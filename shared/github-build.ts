@@ -78,7 +78,7 @@ export async function buildOnGitHub(input: {
   const push = (...refs: string[]) => network('push', 'origin', ...refs)
   if (!await git('rev-parse', '--verify', 'master').then(() => true, () => false)) {
     await writeFile(join(workspace, 'package.json'), dependencies + '\n')
-    await writeFile(join(workspace, 'nuxt.config.ts'), "export default defineNuxtConfig({\n  devServer: { host: 'localhost', port: 3000 },\n})\n")
+    await writeFile(join(workspace, 'nuxt.config.ts'), baseNuxtConfig)
     await writeFile(join(workspace, '.gitignore'), 'node_modules/\n.nuxt/\n.output/\n')
     await writeFile(join(workspace, 'README.md'), '# ' + target.name + '\n\n' + brief + '\n\n## Lokaal starten\n\n' + startInstructions)
     await mkdir(join(workspace, 'app'), { recursive: true })
@@ -137,6 +137,11 @@ export async function buildOnGitHub(input: {
   if ((await git('diff', '--cached', '--name-only')).stdout.trim()) {
     await git('-c', 'user.name=Night Shift', '-c', 'user.email=nightshift@users.noreply.github.com', 'commit', '-m', 'Ticket ' + (ticketIndex + 1) + ': bestaande code gecontroleerd')
   }
+  // Pinia hoort bij elke app. Voeg de module toe aan nuxt.config.ts, ook in repo's van vóór Pinia. Dit staat na de reset en de review.
+  const configPath = join(workspace, 'nuxt.config.ts')
+  const currentConfig = existsSync(configPath) ? await readFile(configPath, 'utf8') : ''
+  const withModule = currentConfig ? withPinia(currentConfig) : baseNuxtConfig
+  if (withModule !== currentConfig) await writeFile(configPath, withModule)
   const paths = await sourcePaths(workspace)
   const planned = await planImplementation(ticket, paths, extra, modelOptions, report)
   const files = planned.files
@@ -287,6 +292,17 @@ export async function buildOnGitHub(input: {
 }
 
 // Controleert de bestaande code voordat een ticket begint en past aan waar de regels dat vragen.
+const baseNuxtConfig = "export default defineNuxtConfig({\n  modules: ['@pinia/nuxt'],\n  devServer: { host: 'localhost', port: 3000 },\n})\n"
+
+// Zorgt dat nuxt.config.ts de Pinia-module bevat, ook in repo's die vóór Pinia zijn gemaakt.
+export function withPinia(source: string) {
+  if (source.includes('@pinia/nuxt')) return source
+  const modules = source.match(/\bmodules\s*:\s*\[/)
+  if (modules?.index !== undefined) return source.replace(/\bmodules\s*:\s*\[/, "modules: ['@pinia/nuxt', ")
+  if (/defineNuxtConfig\(\{/.test(source)) return source.replace(/defineNuxtConfig\(\{/, "defineNuxtConfig({\n  modules: ['@pinia/nuxt'],")
+  return baseNuxtConfig
+}
+
 const placeholderPage = '<template>\n  <main>Project in opbouw</main>\n</template>\n'
 
 export async function reviewExisting(workspace: string, ticketName: string, options: Parameters<typeof ask>[3], report: (message: string) => void, commit: () => Promise<boolean>, restore: () => Promise<void>) {
@@ -496,7 +512,7 @@ async function planImplementation(
   }, packages: { type: 'array', maxItems: 3, items: { type: 'object', required: ['name'], properties: { name: { type: 'string' }, reason: { type: 'string' } } } } } }
   for (let attempt = 1; attempt <= 3; attempt++) {
     const answer = await ask(
-      'Plan alleen implementatiebestanden voor dit ticket in afhankelijkheidsvolgorde. Gebruik paden zoals lib/task.ts, app/components/TaskList.vue, app/pages/index.vue, app/composables/useTasks.ts, app/layouts/default.vue, server/api/tasks.get.ts of shared/types.ts. Elk scherm is een pagina in app/pages (Nuxt file-based routing); app/app.vue blijft <NuxtPage /> en krijgt nooit paginainhoud. Gedeelde state doe je met een composable en useState, tenzij het ticket een store vraagt. Heeft dit ticket echt een extra npm-pakket nodig (bijvoorbeeld pinia en @pinia/nuxt voor een store), noem het dan in packages met een reden. Kies alleen bekende, goed onderhouden pakketten en geen pakketten die al beschikbaar zijn. Raak nuxt.config.ts en app.config.ts alleen aan als het ticket zelf om configuratie vraagt. Houd het ticket klein: plan alleen wat dit ticket nodig heeft, liefst 2 of 3 bestanden en nooit meer dan 4. Maak kleine bestanden met één verantwoordelijkheid, maximaal 150 regels per bestand. Hergebruik bestaande paden. Geef elk bestand een doel en, indien van toepassing, de namen van publieke exports. Geef geen code of testbestanden.',
+      'Plan alleen implementatiebestanden voor dit ticket in afhankelijkheidsvolgorde. Gebruik paden zoals lib/task.ts, app/components/TaskList.vue, app/pages/index.vue, app/composables/useTasks.ts, app/layouts/default.vue, server/api/tasks.get.ts of shared/types.ts. Elk scherm is een pagina in app/pages (Nuxt file-based routing); app/app.vue blijft <NuxtPage /> en krijgt nooit paginainhoud. Gedeelde state doe je met een Pinia-store in app/stores/<naam>.ts (Pinia is al geïnstalleerd). Heeft dit ticket een ander extra npm-pakket nodig, noem het dan in packages met een reden. Kies alleen bekende, goed onderhouden pakketten en geen pakketten die al beschikbaar zijn. Raak nuxt.config.ts en app.config.ts alleen aan als het ticket zelf om configuratie vraagt. Houd het ticket klein: plan alleen wat dit ticket nodig heeft, liefst 2 of 3 bestanden en nooit meer dan 4. Maak kleine bestanden met één verantwoordelijkheid, maximaal 150 regels per bestand. Hergebruik bestaande paden. Geef elk bestand een doel en, indien van toepassing, de namen van publieke exports. Geef geen code of testbestanden.',
       { ticket, paths, feedback, beschikbarePakketten: availableFor(extra) }, schema, options,
     ) as { files?: Partial<PlannedFile>[]; packages?: { name?: unknown }[] } | null
     const files = answer?.files
