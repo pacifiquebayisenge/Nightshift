@@ -364,3 +364,19 @@ describe('mocks wissen', () => {
     expect(await precheck(dir, [planned[1]!], planned)).toEqual([])
   })
 })
+
+describe('existingCodeForSpec', () => {
+  it('toont bestaande stores en lib-code, niet de geplande bestanden of tests', async () => {
+    const { mkdtemp, mkdir, writeFile } = await import('node:fs/promises')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const { existingCodeForSpec } = await import('../shared/github-build.ts')
+    const dir = await mkdtemp(join(tmpdir(), 'ns-'))
+    for (const folder of ['app/stores', 'app/components', 'tests']) await mkdir(join(dir, folder), { recursive: true })
+    await writeFile(join(dir, 'app/stores/todo.ts'), 'export const useTodoStore = () => ({ config: { shownExpiredWarning: false } })\n')
+    await writeFile(join(dir, 'tests/old.test.ts'), 'it("x", () => {})\n')
+    const text = await existingCodeForSpec(dir, [{ path: 'app/components/X.vue', purpose: '', exports: [] }])
+    expect(text).toContain('shownExpiredWarning')
+    expect(text).not.toContain('old.test')
+  })
+})

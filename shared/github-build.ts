@@ -188,7 +188,8 @@ export async function buildOnGitHub(input: {
           'Ticket: ' + JSON.stringify(ticket).slice(0, 1800),
           'Te schrijven bestand: ' + testTarget.path,
           'Geplande bestanden en exports (importeer exact deze paden en namen):\n' + await exportContract(workspace, testTarget.path, files),
-        ].join('\n\n'), undefined, modelOptions,
+          await existingCodeForSpec(workspace, files),
+        ].filter(Boolean).join('\n\n'), undefined, modelOptions,
       )
       const cleaned = typeof answer === 'string' ? cleanGenerated(answer as string) : ''
       if (cleaned.trim().length < 20) { hint = ' Het vorige antwoord was leeg.'; report('Testspecificatie leeg na opschonen.'); continue }
@@ -672,4 +673,22 @@ async function migrateReadmeToPnpm(workspace: string) {
   const source = await readFile(path, 'utf8')
   const migrated = source.replace('`npm install` gevolgd door `npm run dev`.\nTests draaien met `npm test`.\n', startInstructions)
   if (migrated !== source) await writeFile(path, migrated)
+}
+
+// De testspecificatie wordt geschreven zonder de nieuwe code, maar de bestaande stores en lib-bestanden bestaan al. Laat het model hun echte vorm zien,
+// zodat het niet gokt welke velden, functies en importnamen er zijn.
+export async function existingCodeForSpec(workspace: string, plan: PlannedFile[]) {
+  const planned = new Set(plan.map(file => file.path))
+  const paths = (await sourcePaths(workspace))
+    .filter(path => /\.ts$/.test(path) && !path.startsWith('tests/') && !planned.has(path))
+    .sort((a, b) => Number(/^app\/stores\//.test(b)) - Number(/^app\/stores\//.test(a)))
+  const parts: string[] = []
+  let used = 0
+  for (const path of paths) {
+    if (used >= 3000) break
+    const source = (await readFile(join(workspace, path), 'utf8')).slice(0, 1800)
+    parts.push('// ' + path + '\n' + source)
+    used += source.length
+  }
+  return parts.length ? 'Bestaande code waar de test mee samenwerkt (alleen lezen, gebruik exact deze namen en velden, niet wijzigen):\n' + parts.join('\n\n') : ''
 }
