@@ -267,3 +267,29 @@ describe('briefkwaliteit', () => {
     expect(composeBrief(good)).toContain('## Gegevensmodel')
   })
 })
+
+describe('tests die types als waarde gebruiken', () => {
+  it('keurt expect(data.Task).toBeDefined() af, maar laat gedragstests door', async () => {
+    const { mkdtemp, mkdir, writeFile } = await import('node:fs/promises')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const { precheck } = await import('../shared/build-checks.ts')
+    const dir = await mkdtemp(join(tmpdir(), 'typetest-'))
+    await mkdir(join(dir, 'shared'), { recursive: true })
+    await mkdir(join(dir, 'lib'), { recursive: true })
+    await mkdir(join(dir, 'tests'), { recursive: true })
+    await writeFile(join(dir, 'shared/types.ts'), 'export interface Task { id: string; title: string }\n')
+    await writeFile(join(dir, 'lib/storage.ts'), "import type { Task } from '../shared/types'\nexport function loadTasks(): Task[] { return [] }\n")
+    const planned = [{ path: 'tests/ticket-1.test.ts', purpose: 't', exports: [] }]
+    await writeFile(join(dir, 'tests/ticket-1.test.ts'), "it('x', async () => {\n  const data = await import('../shared/types')\n  expect(data.Task).toBeDefined()\n})\n")
+    const bad = await precheck(dir, planned, planned)
+    expect(bad.map(problem => problem.message).join('\n')).toContain('"Task" is een TypeScript-type uit shared/types.ts')
+    await writeFile(join(dir, 'tests/ticket-1.test.ts'), "import { loadTasks } from '../lib/storage'\nit('geeft een lege lijst', () => { expect(loadTasks()).toEqual([]) })\n")
+    expect(await precheck(dir, planned, planned)).toEqual([])
+  })
+  it('keurt een ticket met alleen types af', async () => {
+    const { lintTicket } = await import('../shared/ticket-quality.ts')
+    const problems = lintTicket({ title: 'Types', criteria: ['Task heeft id, title en deadline'], files: [{ path: 'shared/types.ts', purpose: 'Task-type' }] })
+    expect(problems.join('\n')).toMatch(/alleen types/)
+  })
+})

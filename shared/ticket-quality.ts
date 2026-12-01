@@ -58,6 +58,7 @@ export function lintTicket(ticket: PlannedTicket): string[] {
     if (!allowed(file.path) || file.path.startsWith('tests/')) problems.push('Pad ' + file.path + ' is niet toegestaan. Gebruik app/, server/, shared/ of lib/ in de Nuxt 4-structuur, geen tests.')
     if (!file.purpose?.trim()) problems.push('Bestand ' + file.path + ' heeft geen doel.')
   }
+  if (files.length && files.every(file => /(?:^|\/)types?\.ts$|^shared\/[\w-]*types?[\w-]*\.ts$/.test(file.path))) problems.push('Een ticket met alleen types heeft niets om te testen. Voeg de eerste functie of store toe die de types gebruikt, of neem de types op in dat ticket.')
   const has = (pattern: RegExp) => files.some(file => pattern.test(file.path))
   if (has(/^app\/pages\//) && has(/^app\/stores\//)) problems.push('Een pagina en een store horen in aparte tickets: bouw eerst de store, dan de pagina.')
   if (files.filter(file => /^app\/pages\//.test(file.path)).length > 1) problems.push('Maximaal één pagina per ticket.')

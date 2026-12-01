@@ -132,6 +132,12 @@ export async function precheck(workspace: string, written: PlannedFile[], planne
       else if (count(/<style[\s>]/g) !== count(/<\/style>/g)) fail('heeft een niet-gesloten <style>. Sluit alle blokken.')
       else if (count(/<template[\s>]/g) !== count(/<\/template>/g) || count(/<script[\s>]/g) !== count(/<\/script>/g)) fail('heeft een niet-gesloten <template> of <script>. Sluit alle blokken.')
     }
+    // Interfaces en types bestaan niet tijdens het draaien. Een test die ze als waarde gebruikt faalt altijd.
+    if (path.startsWith('tests/')) {
+      const types = await typeOnlyExports(workspace)
+      const used = [...types.keys()].find(name => new RegExp('(?:\\.\\s*' + name + '\\b(?!\\s*\\())|(?:expect\\(\\s*' + name + '\\s*\\))|(?:typeof\\s+' + name + '\\b)').test(source))
+      if (used) { fail('"' + used + '" is een TypeScript-type uit ' + types.get(used) + ' en bestaat niet tijdens het draaien van de tests. Test geen interfaces of types met toBeDefined of typeof. Test alleen functies, stores en componenten (hun gedrag), en importeer types alleen met import type.'); continue }
+    }
     // Een klein model kopieert soms de inhoud van een ander bestand uit de context. Het latere bestand in het plan is dan fout.
     const body = (text: string) => text.replace(/^\s*import\b.*$/gm, '').replace(/\s+/g, ' ').trim()
     if (!path.startsWith('tests/') && body(source).length >= 60 && planned.some(file => file.path === path)) {
@@ -324,4 +330,18 @@ export async function exportContract(workspace: string, target: string, plan: Pl
   const own = plan.find(file => file.path === target)
   return (lines.length ? lines.join('\n') : 'Er zijn geen andere bestanden om te importeren.')
     + (own?.exports?.length ? '\nDit bestand moet exporteren: ' + own.exports.join(', ') + '.' : '')
+}
+
+// Namen die alleen als interface of type geëxporteerd worden, met het bestand dat ze exporteert.
+export async function typeOnlyExports(workspace: string) {
+  const types = new Map<string, string>()
+  const values = new Set<string>()
+  for (const path of await sourcePaths(workspace)) {
+    if (path.startsWith('tests/') || !/\.(?:ts|vue)$/.test(path)) continue
+    const source = await readFile(join(workspace, path), 'utf8')
+    for (const match of source.matchAll(/^\s*export\s+(?:declare\s+)?(interface|type)\s+([A-Za-z_$][\w$]*)/gm)) types.set(match[2]!, path)
+    for (const name of exportNames(path, source)) if (!new RegExp('^\\s*export\\s+(?:declare\\s+)?(?:interface|type)\\s+' + name + '\\b', 'm').test(source)) values.add(name)
+  }
+  for (const name of values) types.delete(name)
+  return types
 }
