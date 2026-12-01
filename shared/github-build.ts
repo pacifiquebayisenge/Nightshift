@@ -197,12 +197,16 @@ export async function buildOnGitHub(input: {
       }
     }
     let lastSignature = ''
+    const sidesTried = new Set<string>()
     const splitDone = new Set<string>()
     for (let attempt = 1; !passed && attempt <= 3; attempt++) {
       const assertionRepair = phase === 'tests' && /\bAssertionError\b/.test(feedback) && phaseFiles.every(file => existsSync(join(workspace, file.path)))
       if (assertionRepair) {
         // Beurtelings de test (1e en 3e poging) en de implementatie (2e poging) herstellen: een assertion kan aan beide kanten fout zijn.
-        const repairTest = attempt % 2 === 1
+        // Een resultaat van undefined of een ontbrekende functie wijst op de implementatie; begin daar.
+        const implementationFirst = /(?:Received|expected)[:\s+]*undefined|is not a function/.test(feedback)
+        const repairTest = implementationFirst ? attempt % 2 === 0 : attempt % 2 === 1
+        sidesTried.add(repairTest ? 'test' : 'implementation')
         const sources = await assertionSources(workspace, files, feedback)
         const testFiles = phaseFiles.filter(file => file.path.startsWith('tests/'))
         pending = repairTest && testFiles.length ? testFiles : sources
@@ -289,7 +293,7 @@ export async function buildOnGitHub(input: {
       }
       report(checkName + ' mislukt · ' + JSON.stringify(feedback.slice(0, 1000)))
       const signature = errorSignature(feedback)
-      if (signature === lastSignature) {
+      if (signature === lastSignature && !(assertionRepair && sidesTried.size < 2 && attempt < 3)) {
         report('Dezelfde fout als de vorige poging. Automatisch herstel stopt zodat de oorzaak zichtbaar blijft.')
         break
       }
