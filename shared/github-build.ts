@@ -191,13 +191,13 @@ export async function buildOnGitHub(input: {
         ].join('\n\n'), undefined, modelOptions,
       )
       const cleaned = typeof answer === 'string' ? cleanGenerated(answer as string) : ''
-      if (cleaned.trim().length < 20) { hint = ' Het vorige antwoord was leeg.'; continue }
+      if (cleaned.trim().length < 20) { hint = ' Het vorige antwoord was leeg.'; report('Testspecificatie leeg na opschonen.'); continue }
       const destination = join(workspace, testTarget.path)
       await mkdir(resolve(destination, '..'), { recursive: true })
       await writeFile(destination, stripSelfImports(testTarget.path, cleaned))
       const problems = await precheck(workspace, [testTarget], files)
       await rm(destination, { force: true })
-      if (problems.length) { hint = ' Los dit op: ' + problems.map(problem => problem.message).join(' ').slice(0, 600); continue }
+      if (problems.length) { hint = ' Los dit op: ' + problems.map(problem => problem.message).join(' ').slice(0, 600); report('Testspecificatie afgewezen · ' + JSON.stringify(problems.map(problem => problem.message).join(' ').slice(0, 400))); continue }
       specTest = stripSelfImports(testTarget.path, cleaned)
     }
     report(specTest ? 'Testspecificatie klaar (' + specTest.length + ' tekens).' : 'Geen bruikbare testspecificatie. De code wordt zonder specificatie geschreven.')

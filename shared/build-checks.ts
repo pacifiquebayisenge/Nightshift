@@ -141,7 +141,9 @@ export async function precheck(workspace: string, written: PlannedFile[], planne
       continue
     }
     if (path.startsWith('tests/')) {
-      const banned = [/vi\.mockedModule/, /__NITRO_CONTEXT__/, /import\.meta\.(?:client|server)/, /vi\.mock\(\s*['"]\.{1,2}\//].find(pattern => pattern.test(source))
+      const testedModules = planned.filter(file => !file.path.startsWith('tests/')).map(file => file.path.replace(/\.\w+$/, '').split('/').pop())
+      const mocksTested = [...source.matchAll(/vi\.mock\(\s*['"]([^'"]+)['"]/g)].some(match => testedModules.includes(match[1]!.replace(/\.\w+$/, '').split('/').pop()))
+      const banned = [/vi\.mockedModule/, /__NITRO_CONTEXT__/, /import\.meta\.(?:client|server)/].find(pattern => pattern.test(source)) ?? (mocksTested ? /vi\.mock van de geteste module/ : undefined)
       if (banned) { fail('bevat ' + banned.source.replace(/\\/g, '') + '. Dat bestaat niet of mockt de code die je moet testen. Importeer de echte functies, gebruik de echte localStorage van happy-dom (localStorage.clear() in beforeEach) en test alleen gedrag.'); continue }
     }
     // Interfaces en types bestaan niet tijdens het draaien. Een test die ze als waarde gebruikt faalt altijd.
@@ -339,6 +341,17 @@ export async function exportContract(workspace: string, target: string, plan: Pl
       + (named.length && path.endsWith('.vue') ? ' · exports: ' + named.join(', ') : '') + (planned && !written.trim() ? ' (nog te schrijven)' : '') + (planned?.purpose ? ' · ' + planned.purpose.slice(0, 100) : ''))
     if (lines.length >= 14) break
   }
+  // De echte typedefinities: een klein model gokt anders velden en typen (string of number, optioneel of verplicht).
+  const declarations: string[] = []
+  for (const path of candidates) {
+    if (!/\.ts$/.test(path) || path === target) continue
+    const destination = join(workspace, path)
+    if (!existsSync(destination)) continue
+    const source = readFileSync(destination, 'utf8')
+    for (const match of source.matchAll(/^export\s+(?:interface\s+\w+[^{]*\{[^}]*\}|type\s+\w+[^\n]*)/gm)) declarations.push(match[0].trim())
+  }
+  const declared = declarations.join('\n').slice(0, 1500)
+  if (declared) lines.push('Typen die al bestaan (volg exact, wijzig of verzin geen velden en typen):\n' + declared)
   const own = plan.find(file => file.path === target)
   return (lines.length ? lines.join('\n') : 'Er zijn geen andere bestanden om te importeren.')
     + (own?.exports?.length ? '\nDit bestand moet exporteren: ' + own.exports.join(', ') + '.' : '')

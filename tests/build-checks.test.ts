@@ -325,3 +325,23 @@ describe('fixTypeImports', () => {
     expect(await readFile(join(dir, 'lib/storage.ts'), 'utf8')).toContain("import { type Task, other } from '../shared/types'")
   })
 })
+
+describe('mocks in tests en typecontract', () => {
+  it('staat het mocken van een afhankelijkheid toe, niet van de geteste module', async () => {
+    const { mkdtemp, mkdir, writeFile } = await import('node:fs/promises')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const { precheck, exportContract } = await import('../shared/build-checks.ts')
+    const dir = await mkdtemp(join(tmpdir(), 'ns-'))
+    for (const folder of ['lib', 'app/stores', 'tests', 'shared']) await mkdir(join(dir, folder), { recursive: true })
+    await writeFile(join(dir, 'lib/storage.ts'), 'export function readTasks() { return [] }\n')
+    await writeFile(join(dir, 'shared/types.ts'), 'export interface SystemConfig {\n  lastOpenedAt: string | null\n}\n')
+    await writeFile(join(dir, 'app/stores/todo.ts'), "export const useTodoStore = () => ({ tasks: [] as string[] })\n")
+    const planned = [{ path: 'app/stores/todo.ts', purpose: '', exports: ['useTodoStore'] }, { path: 'tests/t.test.ts', purpose: '', exports: [] }]
+    await writeFile(join(dir, 'tests/t.test.ts'), "import { useTodoStore } from '../app/stores/todo'\nvi.mock('../lib/storage', () => ({ readTasks: () => [] }))\nit('x', () => { expect(useTodoStore().tasks).toEqual([]) })\n")
+    expect(await precheck(dir, [planned[1]!], planned)).toEqual([])
+    await writeFile(join(dir, 'tests/t.test.ts'), "import { useTodoStore } from '../app/stores/todo'\nvi.mock('../app/stores/todo', () => ({}))\nit('x', () => { expect(useTodoStore().tasks).toEqual([]) })\n")
+    expect((await precheck(dir, [planned[1]!], planned)).length).toBe(1)
+    expect(await exportContract(dir, 'app/stores/todo.ts', planned)).toContain('lastOpenedAt: string | null')
+  })
+})
