@@ -16,7 +16,7 @@ const packageJson = {
   scripts: { dev: 'nuxt dev', build: 'nuxt build', test: 'vitest run --config vitest.config.ts' },
   // De testpakketten laten Vue-componenten in Vitest draaien: @vitejs/plugin-vue leest .vue-bestanden en happy-dom levert de DOM.
   devDependencies: { vitest: '4.1.0', typescript: '5.9.3', '@vue/test-utils': '2.6.0', '@vitejs/plugin-vue': '6.0.11', 'happy-dom': '21.0.4', sass: '1.108.2' },
-  dependencies: { nuxt: '4.7.0', vue: '3.5.46', 'vue-router': '4.6.4' },
+  dependencies: { nuxt: '4.7.0', vue: '3.5.46', 'vue-router': '4.6.4', zod: '4.6.7' },
 }
 const dependencies = JSON.stringify(packageJson, null, 2)
 // De tag volgt de inhoud van package.json, zodat een gewijzigde pakketlijst vanzelf een nieuwe image bouwt.
@@ -88,8 +88,16 @@ export async function buildOnGitHub(input: {
   const modelOptions = { trace, think: false, contextTokens, maxTokens: Math.floor(contextTokens / 2) }
   report('Ollama-context ingesteld op ' + contextTokens + ' tokens.')
   report('Bestandspaden en publieke exports plannen.')
+  const priorFailure = db.prepare('SELECT result FROM ticket_runs WHERE build_id = ? AND ticket_index = ?').get(buildId, ticketIndex)?.result
+  // Een nieuwe start begint met de code van de integratiebranch. Restanten van een mislukte run zijn alleen bedoeld voor een herstelpoging.
+  const retrying = typeof priorFailure === 'string' && priorFailure.length > 0
+  if (!retrying) {
+    await git('reset', '-q').catch(() => undefined)
+    await git('checkout', '--', 'app', 'lib', 'tests').catch(() => undefined)
+    await git('clean', '-fdq', '--', 'app', 'lib', 'tests').catch(() => undefined)
+  }
   // Eerst de bestaande code controleren. Aanpassingen worden gecontroleerd en apart vastgelegd, of teruggedraaid.
-  await reviewExisting(workspace, ticket.title, modelOptions, report,
+  if (!retrying) await reviewExisting(workspace, ticket.title, modelOptions, report,
     async () => {
       await git('add', '--', ...await sourcePaths(workspace))
       if (!(await git('diff', '--cached', '--name-only')).stdout.trim()) return false
@@ -107,7 +115,6 @@ export async function buildOnGitHub(input: {
   const files = await planImplementation(ticket, paths, modelOptions, report)
   files.push({ path: 'tests/ticket-' + (ticketIndex + 1) + '.test.ts', purpose: 'Test de acceptatiecriteria van dit ticket met Vitest.', exports: [] })
   report('Bestandenplan: ' + files.map(file => file.path).join(', '))
-  const priorFailure = db.prepare('SELECT result FROM ticket_runs WHERE build_id = ? AND ticket_index = ?').get(buildId, ticketIndex)?.result
   let feedback = typeof priorFailure === 'string' ? cleanDiagnostics(priorFailure) : ''
   const verified: string[] = []
   for (const phase of ['implementation', 'tests'] as const) {
@@ -569,7 +576,7 @@ export async function precheck(workspace: string, written: PlannedFile[], planne
     }
     if (path.endsWith('.vue')) {
       const count = (pattern: RegExp) => source.match(pattern)?.length ?? 0
-      if (!/<(?:template|script)[\s>]/.test(source)) fail('bevat geen <template> of <script>. Schrijf een volledig Vue-bestand.')
+      if (!/<(?:template|script)[\s>]/.test(source)) fail('bevat geen <template> of <script> en begint met: ' + JSON.stringify(source.trim().slice(0, 80)) + '. Schrijf een volledig Vue-bestand dat begint met <template>.')
       else if (count(/<style[\s>]/g) !== count(/<\/style>/g)) fail('heeft een niet-gesloten <style>. Sluit alle blokken.')
       else if (count(/<template[\s>]/g) !== count(/<\/template>/g) || count(/<script[\s>]/g) !== count(/<\/script>/g)) fail('heeft een niet-gesloten <template> of <script>. Sluit alle blokken.')
     }
@@ -600,11 +607,38 @@ export async function precheck(workspace: string, written: PlannedFile[], planne
         fail("import '" + specifier + "' is geen beschikbaar pakket. Gebruik alleen: " + availablePackages.join(', ') + '. Schrijf andere functionaliteit zelf.')
       }
       if (target !== null && !importExists(known, target)) {
-        fail("import '" + specifier + "' verwijst naar " + target + ', dat niet bestaat. Importeer alleen bestaande of geplande bestanden en definieer ontbrekende types in dit bestand.')
+        const options = [...known].filter(file => !file.startsWith('tests/') && file !== path).slice(0, 15).join(', ')
+        fail("import '" + specifier + "' verwijst naar " + target + ', dat niet bestaat. Importeer alleen bestaande of geplande bestanden (' + (options || 'geen') + ') en definieer ontbrekende types in dit bestand. Gebruik een relatief pad vanaf dit bestand.')
       }
     }
+    for (const missing of await missingNamedImports(workspace, path, source)) fail(missing)
   }
   return problems
+}
+
+// Controleert of benoemde imports uit lokale .ts-bestanden daar ook echt geëxporteerd worden.
+async function missingNamedImports(workspace: string, path: string, source: string) {
+  const messages: string[] = []
+  for (const match of source.matchAll(/\bimport\s+(?:type\s+)?(?:[\w$]+\s*,\s*)?\{([^}]*)\}\s*from\s*(['"])([^'"\n]+)\2/g)) {
+    const target = localTarget(path, match[3]!)
+    if (target === null) continue
+    const base = target.replace(/\.(?:m?js|ts)$/, '')
+    const file = [base + '.ts', base + '/index.ts'].find(candidate => existsSync(join(workspace, candidate)))
+    if (!file) continue
+    const text = await readFile(join(workspace, file), 'utf8')
+    if (/\bexport\s*\*\s*from\b/.test(text)) continue
+    const exported = new Set<string>()
+    for (const found of text.matchAll(/\bexport\s+(?:declare\s+)?(?:async\s+)?(?:const|let|var|function\*?|class|type|interface|enum)\s+([A-Za-z_$][\w$]*)/g)) exported.add(found[1]!)
+    for (const found of text.matchAll(/\bexport\s*\{([^}]*)\}/g)) {
+      for (const part of found[1]!.split(',')) { const name = part.trim().split(/\s+as\s+/).pop()?.trim(); if (name) exported.add(name) }
+    }
+    const wanted = match[1]!.split(',').map(part => part.trim().replace(/^type\s+/, '').split(/\s+as\s+/)[0]!.trim()).filter(Boolean)
+    const absent = wanted.filter(name => !exported.has(name))
+    if (absent.length) {
+      messages.push("'" + match[3] + "' exporteert " + absent.join(', ') + ' niet. Dit bestand exporteert: ' + ([...exported].join(', ') || 'niets') + '. Gebruik alleen die namen.')
+    }
+  }
+  return messages
 }
 
 export async function fixRootLibImports(workspace: string, files: PlannedFile[], report: (message: string) => void) {
