@@ -31,7 +31,7 @@ export function summarize(attempts: AttemptRecord[]) {
 export async function runTicketLadder(input: Omit<Ticket, 'step' | 'previous'>) {
   const config = loadConfig()
   const workspace = resolve('.night-shift', 'github', input.buildId)
-  const report = (message: string) => activity('Developer', input.projectId, 'Ticket ' + (input.ticketIndex + 1) + ' · ' + message)
+  const report = (message: string) => activity('Developer', input.projectId, 'Ticket ' + (input.ticketIndex + 1) + '/' + input.tickets.length + ' · ' + message)
   const outcome = await runLadder({
     steps: config.ladder.steps,
     retriesPerStep: config.ladder.retriesPerStep,

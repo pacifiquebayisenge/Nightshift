@@ -15,7 +15,7 @@ export async function sourcePaths(workspace: string) {
 
 // Laat waarschuwingen, pnpm-regels en node_modules-stacktraces weg en begin bij de eerste echte fout.
 export function cleanOutput(output: string) {
-  const noise = [/^\[Vue\] Resolve plugin path failed/, /^\s*code: 'ERR_PACKAGE_PATH_NOT_EXPORTED'/, /UNDICI-EHPA|--trace-warnings/, /^\s*WARN\b/, /^\s+at\s.*node_modules/, /^Command failed:/, /^\s*ELIFECYCLE\b/, /^>\s+(?:@\s+)?(?:build|test)\b/, /^>\s+(?:nuxt build|vitest run\b)/]
+  const noise = [/^\[Vue\] Resolve plugin path failed/, /^\s*code: 'ERR_PACKAGE_PATH_NOT_EXPORTED'/, /UNDICI-EHPA|--trace-warnings/, /^\s*WARN\b/, /^\s+at\s/, /^Command failed:/, /^\s*ELIFECYCLE\b/, /^>\s+(?:@\s+)?(?:build|test)\b/, /^>\s+(?:nuxt build|vitest run\b)/]
   const lines = output.split('\n').filter(line => !noise.some(pattern => pattern.test(line)))
   const first = lines.findIndex(line => /\bERROR\b|\bError\b|\bFAIL\b|✗|×|\berror TS\d+/.test(line))
   return lines.slice(Math.max(first, 0)).join('\n').replace(/\n{3,}/g, '\n\n').trim()

@@ -45,6 +45,14 @@ export async function buildOnGitHub(input: {
   }
   const git = (...args: string[]) => command('git', ['-c', 'core.hooksPath=/dev/null', ...args])
   const gh = (...args: string[]) => command('gh', args)
+  // Zet app/, lib/ en tests/ terug naar de laatste commit. Elke map apart: git weigert alles als één pad niet bestaat.
+  const resetSource = async () => {
+    await git('reset', '-q').catch(() => undefined)
+    for (const directory of ['app', 'lib', 'tests']) {
+      await exec('git', ['-C', workspace, 'checkout', '--', directory]).catch(() => undefined)
+      await exec('git', ['-C', workspace, 'clean', '-fdq', '--', directory]).catch(() => undefined)
+    }
+  }
   const owner = (await gh('api', 'user', '--jq', '.login')).stdout.trim()
   const repo = target.repo ?? owner + '/' + target.name
   if (!target.repo) {
@@ -98,9 +106,8 @@ export async function buildOnGitHub(input: {
   // Een nieuwe start begint met de code van de integratiebranch. Restanten van een mislukte run zijn alleen bedoeld voor een herstelpoging.
   const retrying = typeof priorFailure === 'string' && priorFailure.length > 0
   if (!retrying) {
-    await git('reset', '-q').catch(() => undefined)
-    await git('checkout', '--', 'app', 'lib', 'tests').catch(() => undefined)
-    await git('clean', '-fdq', '--', 'app', 'lib', 'tests').catch(() => undefined)
+    report('Werkmap schoonmaken: restanten van eerdere runs weghalen.')
+    await resetSource()
   }
   // Eerst de bestaande code controleren. Aanpassingen worden gecontroleerd en apart vastgelegd, of teruggedraaid.
   if (!retrying) await reviewExisting(workspace, ticket.title, modelOptions, report,
@@ -110,9 +117,7 @@ export async function buildOnGitHub(input: {
       return true
     },
     async () => {
-      await git('reset', '-q').catch(() => undefined)
-      await git('checkout', '--', 'app', 'lib', 'tests').catch(() => undefined)
-      await git('clean', '-fdq', '--', 'app', 'lib', 'tests').catch(() => undefined)
+      await resetSource()
     })
   if ((await git('diff', '--cached', '--name-only')).stdout.trim()) {
     await git('-c', 'user.name=Night Shift', '-c', 'user.email=nightshift@users.noreply.github.com', 'commit', '-m', 'Ticket ' + (ticketIndex + 1) + ': bestaande code gecontroleerd')
@@ -280,7 +285,7 @@ export async function reviewExisting(workspace: string, ticketName: string, opti
   for (let round = 1; round <= 2; round++) {
     const problems = await precheck(workspace, files, files)
     if (!problems.length) break
-    if (round === 1) report('Controle bestaande code · ' + problems.length + ' bestand(en) voldoen niet aan de regels: ' + problems.map(problem => problem.path).join(', '))
+    if (round === 1) report('Controle bestaande code · ' + new Set(problems.map(problem => problem.path)).size + ' bestand(en) voldoen niet aan de regels: ' + [...new Set(problems.map(problem => problem.path))].join(', '))
     let pending = filesAt(files, problems.map(problem => problem.path))
     for (const big of problems.filter(problem => problem.size && !problem.path.startsWith('tests/') && !splitDone.has(problem.path))) {
       splitDone.add(big.path)
