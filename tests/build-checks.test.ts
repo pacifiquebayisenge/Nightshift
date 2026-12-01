@@ -162,3 +162,21 @@ describe('antwoorden opschonen', () => {
     expect(cleanGenerated('```ts\nexport const a = 1\n```')).toBe('export const a = 1')
   })
 })
+
+describe('kopie-detectie', () => {
+  it('meldt een bestand dat dezelfde inhoud heeft als een eerder gepland bestand', async () => {
+    const { mkdtemp, mkdir, writeFile } = await import('node:fs/promises')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const { precheck } = await import('../shared/build-checks.ts')
+    const dir = await mkdtemp(join(tmpdir(), 'dup-'))
+    await mkdir(join(dir, 'app/stores'), { recursive: true })
+    await mkdir(join(dir, 'shared'), { recursive: true })
+    const code = "export const useTasksStore = defineStore('tasks', () => { const tasks = ref([]); return { tasks } })\n"
+    await writeFile(join(dir, 'app/stores/tasks.ts'), "import { defineStore } from 'pinia'\n" + code)
+    await writeFile(join(dir, 'shared/types.ts'), code)
+    const planned = [{ path: 'app/stores/tasks.ts', purpose: 'store', exports: [] }, { path: 'shared/types.ts', purpose: 'types', exports: [] }]
+    const problems = await precheck(dir, planned, planned)
+    expect(problems.map(problem => problem.message).join('\n')).toContain('shared/types.ts: heeft precies dezelfde inhoud als app/stores/tasks.ts')
+  })
+})

@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { readFile, readdir, writeFile } from 'node:fs/promises'
 import { builtinModules } from 'node:module'
 import { dirname, join, relative, posix } from 'node:path'
@@ -131,6 +131,13 @@ export async function precheck(workspace: string, written: PlannedFile[], planne
       if (!/<(?:template|script)[\s>]/.test(source)) fail('bevat geen <template> of <script> en begint met: ' + JSON.stringify(source.trim().slice(0, 80)) + '. Schrijf een volledig Vue-bestand dat begint met <template>.')
       else if (count(/<style[\s>]/g) !== count(/<\/style>/g)) fail('heeft een niet-gesloten <style>. Sluit alle blokken.')
       else if (count(/<template[\s>]/g) !== count(/<\/template>/g) || count(/<script[\s>]/g) !== count(/<\/script>/g)) fail('heeft een niet-gesloten <template> of <script>. Sluit alle blokken.')
+    }
+    // Een klein model kopieert soms de inhoud van een ander bestand uit de context. Het latere bestand in het plan is dan fout.
+    const body = (text: string) => text.replace(/^\s*import\b.*$/gm, '').replace(/\s+/g, ' ').trim()
+    if (!path.startsWith('tests/') && body(source).length >= 60 && planned.some(file => file.path === path)) {
+      const duplicate = planned.slice(0, planned.findIndex(file => file.path === path)).find(other => other.path !== path
+        && existsSync(join(workspace, other.path)) && body(readFileSync(join(workspace, other.path), 'utf8')) === body(source))
+      if (duplicate) { fail('heeft precies dezelfde inhoud als ' + duplicate.path + '. Schrijf alleen de inhoud die bij ' + path + ' hoort (zie het doel in het plan).'); continue }
     }
     if (source.length > maxFileChars) {
       fail('is te groot (' + source.length + ' tekens, maximaal ' + maxFileChars + '). Schrijf compacter: minder helpers, geen dubbele code, geen lange commentaren. Houd alle bestaande exports.', true)

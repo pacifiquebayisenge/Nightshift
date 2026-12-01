@@ -509,13 +509,13 @@ async function planImplementation(
 ): Promise<{ files: PlannedFile[]; added: Extra }> {
   let feedback = ''
   const schema = { type: 'object', required: ['files'], properties: { files: {
-    type: 'array', minItems: 1, maxItems: 4, items: { type: 'object', required: ['path', 'purpose'], properties: {
+    type: 'array', minItems: 1, maxItems: 3, items: { type: 'object', required: ['path', 'purpose'], properties: {
       path: { type: 'string' }, purpose: { type: 'string' }, exports: { type: 'array', items: { type: 'string' } },
     } },
   }, packages: { type: 'array', maxItems: 3, items: { type: 'object', required: ['name'], properties: { name: { type: 'string' }, reason: { type: 'string' } } } } } }
   for (let attempt = 1; attempt <= 3; attempt++) {
     const answer = await ask(
-      'Plan alleen implementatiebestanden voor dit ticket in afhankelijkheidsvolgorde. Gebruik paden zoals lib/task.ts, app/components/TaskList.vue, app/pages/index.vue, app/composables/useTasks.ts, app/layouts/default.vue, server/api/tasks.get.ts of shared/types.ts. Elk scherm is een pagina in app/pages (Nuxt file-based routing); app/app.vue blijft <NuxtPage /> en krijgt nooit paginainhoud. Gedeelde state doe je met een Pinia-store in app/stores/<naam>.ts (Pinia is al geïnstalleerd). Heeft dit ticket een ander extra npm-pakket nodig, noem het dan in packages met een reden. Kies alleen bekende, goed onderhouden pakketten en geen pakketten die al beschikbaar zijn. Raak nuxt.config.ts en app.config.ts alleen aan als het ticket zelf om configuratie vraagt. Houd het ticket klein: plan alleen wat dit ticket nodig heeft, liefst 2 of 3 bestanden en nooit meer dan 4. Maak kleine bestanden met één verantwoordelijkheid, maximaal 150 regels per bestand. Hergebruik bestaande paden. Geef elk bestand een doel en, indien van toepassing, de namen van publieke exports. Geef geen code of testbestanden.',
+      'Plan alleen implementatiebestanden voor dit ticket in afhankelijkheidsvolgorde. Gebruik paden zoals lib/task.ts, app/components/TaskList.vue, app/pages/index.vue, app/composables/useTasks.ts, app/layouts/default.vue, server/api/tasks.get.ts of shared/types.ts. Elk scherm is een pagina in app/pages (Nuxt file-based routing); app/app.vue blijft <NuxtPage /> en krijgt nooit paginainhoud. Gedeelde state doe je met een Pinia-store in app/stores/<naam>.ts (Pinia is al geïnstalleerd). Heeft dit ticket een ander extra npm-pakket nodig, noem het dan in packages met een reden. Kies alleen bekende, goed onderhouden pakketten en geen pakketten die al beschikbaar zijn. Raak nuxt.config.ts en app.config.ts alleen aan als het ticket zelf om configuratie vraagt. Houd het ticket klein: plan alleen wat dit ticket nodig heeft, liefst 1 of 2 bestanden en nooit meer dan 3. Een pagina blijft dun (maximaal 60 regels) en gebruikt componenten en stores die al bestaan of in dit ticket gepland zijn. Maak kleine bestanden met één verantwoordelijkheid, maximaal 150 regels per bestand. Hergebruik bestaande paden. Geef elk bestand een doel en, indien van toepassing, de namen van publieke exports. Geef geen code of testbestanden.',
       { ticket, paths, feedback, beschikbarePakketten: availableFor(extra) }, schema, options,
     ) as { files?: Partial<PlannedFile>[]; packages?: { name?: unknown }[] } | null
     const files = answer?.files
@@ -524,7 +524,7 @@ async function planImplementation(
     if (lookup.problems.length) {
       feedback = 'Pakketten geweigerd: ' + lookup.problems.join(' ') + ' Plan zonder deze pakketten.'
     } else if (!Array.isArray(files) || files.length < 1 || files.length > 4) {
-      feedback = 'Geef een lijst met 1 tot 4 kleine implementatiebestanden. Is het ticket te groot, plan dan alleen het eerste samenhangende deel.'
+      feedback = 'Geef een lijst met 1 tot 3 kleine implementatiebestanden. Is het ticket te groot, plan dan alleen het eerste samenhangende deel.'
     } else if (files.some(file => typeof file?.path !== 'string' || !allowed(file.path) || file.path.startsWith('tests/'))) {
       feedback = 'Gebruik alleen paden in app/, lib/, server/, shared/ of public/ (.ts, .vue, .scss, .css, .json of .svg), of nuxt.config.ts en app.config.ts, zonder ./ ervoor. API-routes zijn .ts-bestanden in server/api.'
     } else if (files.some(file => rootFiles.includes(file.path!)) && !/config|instelling|poort|module/i.test(JSON.stringify(ticket))) {
