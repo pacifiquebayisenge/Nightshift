@@ -198,7 +198,22 @@ export async function buildOnGitHub(input: {
       const problems = await precheck(workspace, [testTarget], files)
       await rm(destination, { force: true })
       if (problems.length) { hint = ' Los dit op: ' + problems.map(problem => problem.message).join(' ').slice(0, 600); report('Testspecificatie afgewezen · ' + JSON.stringify(problems.map(problem => problem.message).join(' ').slice(0, 400))); continue }
-      specTest = stripSelfImports(testTarget.path, cleaned)
+      const candidate = stripSelfImports(testTarget.path, cleaned)
+      // Dekt de test elk criterium van het ticket? Een criterium zonder test wordt nooit gecontroleerd.
+      const coverage = await ask(
+        'Je controleert of een test alle acceptatiecriteria van een ticket dekt. Geef in uncovered de criteria (in de woorden van het ticket) waarvoor geen enkele test een concrete controle bevat. Een criterium is gedekt als een test het gedrag aanroept en het resultaat controleert. Geef een lege lijst als alles gedekt is.',
+        'Criteria:\n' + JSON.stringify((ticket as { criteria?: unknown }).criteria ?? ticket).slice(0, 1800) + '\n\nTest:\n' + candidate.slice(0, 5000),
+        { type: 'object', properties: { uncovered: { type: 'array', items: { type: 'string' } } }, required: ['uncovered'] },
+        modelOptions,
+      ).catch(() => ({ uncovered: [] as string[] }))
+      const uncovered = Array.isArray((coverage as { uncovered?: unknown }).uncovered) ? (coverage as { uncovered: unknown[] }).uncovered.filter((item): item is string => typeof item === 'string' && item.trim().length > 0).slice(0, 5) : []
+      if (uncovered.length && round < 2) {
+        hint = ' Deze criteria hebben nog geen test: ' + uncovered.join(' | ').slice(0, 500) + '. Voeg per criterium een test toe, binnen het maximum van 5.'
+        report('Testspecificatie dekt niet alle criteria · ontbreekt: ' + JSON.stringify(uncovered).slice(0, 300))
+        continue
+      }
+      if (uncovered.length) report('Testspecificatie mist nog criteria (doorgaan): ' + JSON.stringify(uncovered).slice(0, 300))
+      specTest = candidate
     }
     report(specTest ? 'Testspecificatie klaar (' + specTest.length + ' tekens).' : 'Geen bruikbare testspecificatie. De code wordt zonder specificatie geschreven.')
   }

@@ -146,6 +146,11 @@ export async function precheck(workspace: string, written: PlannedFile[], planne
       const banned = [/vi\.mockedModule/, /__NITRO_CONTEXT__/, /import\.meta\.(?:client|server)/].find(pattern => pattern.test(source)) ?? (mocksTested ? /vi\.mock van de geteste module/ : undefined)
       if (banned) { fail('bevat ' + banned.source.replace(/\\/g, '') + '. Dat bestaat niet of mockt de code die je moet testen. Importeer de echte functies, gebruik de echte localStorage van happy-dom (localStorage.clear() in beforeEach) en test alleen gedrag.'); continue }
     }
+    // Mocks bewaren hun aanroepen tussen tests. Zonder wissen slaagt een test vals omdat een eerdere test de mock al aanriep.
+    if (path.startsWith('tests/') && /\bvi\.(?:mock|fn|spyOn)\(/.test(source) && !/\b(?:vi\.(?:clearAllMocks|resetAllMocks|restoreAllMocks)|mockClear|mockReset|mockRestore)\b/.test(source)) {
+      fail('gebruikt mocks maar wist ze nergens. Zet vi.clearAllMocks() in beforeEach, anders telt een aanroep uit een eerdere test mee en slaagt een test vals.')
+      continue
+    }
     // Interfaces en types bestaan niet tijdens het draaien. Een test die ze als waarde gebruikt faalt altijd.
     if (path.startsWith('tests/')) {
       const types = await typeOnlyExports(workspace)

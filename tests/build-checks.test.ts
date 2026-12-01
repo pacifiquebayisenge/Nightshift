@@ -338,10 +338,29 @@ describe('mocks in tests en typecontract', () => {
     await writeFile(join(dir, 'shared/types.ts'), 'export interface SystemConfig {\n  lastOpenedAt: string | null\n}\n')
     await writeFile(join(dir, 'app/stores/todo.ts'), "export const useTodoStore = () => ({ tasks: [] as string[] })\n")
     const planned = [{ path: 'app/stores/todo.ts', purpose: '', exports: ['useTodoStore'] }, { path: 'tests/t.test.ts', purpose: '', exports: [] }]
-    await writeFile(join(dir, 'tests/t.test.ts'), "import { useTodoStore } from '../app/stores/todo'\nvi.mock('../lib/storage', () => ({ readTasks: () => [] }))\nit('x', () => { expect(useTodoStore().tasks).toEqual([]) })\n")
+    await writeFile(join(dir, 'tests/t.test.ts'), "import { useTodoStore } from '../app/stores/todo'\nvi.mock('../lib/storage', () => ({ readTasks: () => [] }))\nbeforeEach(() => { vi.clearAllMocks() })\nit('x', () => { expect(useTodoStore().tasks).toEqual([]) })\n")
     expect(await precheck(dir, [planned[1]!], planned)).toEqual([])
     await writeFile(join(dir, 'tests/t.test.ts'), "import { useTodoStore } from '../app/stores/todo'\nvi.mock('../app/stores/todo', () => ({}))\nit('x', () => { expect(useTodoStore().tasks).toEqual([]) })\n")
     expect((await precheck(dir, [planned[1]!], planned)).length).toBe(1)
     expect(await exportContract(dir, 'app/stores/todo.ts', planned)).toContain('lastOpenedAt: string | null')
+  })
+})
+
+describe('mocks wissen', () => {
+  it('weigert een test met mocks die nergens gewist worden', async () => {
+    const { mkdtemp, mkdir, writeFile } = await import('node:fs/promises')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const { precheck } = await import('../shared/build-checks.ts')
+    const dir = await mkdtemp(join(tmpdir(), 'ns-'))
+    await mkdir(join(dir, 'lib'), { recursive: true })
+    await mkdir(join(dir, 'tests'), { recursive: true })
+    await writeFile(join(dir, 'lib/a.ts'), 'export function a() { return 1 }\n')
+    const planned = [{ path: 'lib/a.ts', purpose: '', exports: ['a'] }, { path: 'tests/t.test.ts', purpose: '', exports: [] }]
+    const body = "import { a } from '../lib/a'\nconst spy = vi.fn()\nit('x', () => { spy(); expect(spy).toHaveBeenCalled(); expect(a()).toBe(1) })\n"
+    await writeFile(join(dir, 'tests/t.test.ts'), body)
+    expect((await precheck(dir, [planned[1]!], planned)).length).toBe(1)
+    await writeFile(join(dir, 'tests/t.test.ts'), "beforeEach(() => { vi.clearAllMocks() })\n" + body)
+    expect(await precheck(dir, [planned[1]!], planned)).toEqual([])
   })
 })
