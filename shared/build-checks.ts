@@ -152,6 +152,14 @@ export async function precheck(workspace: string, written: PlannedFile[], planne
       fail('gebruikt mocks maar wist ze nergens. Zet vi.clearAllMocks() in beforeEach, anders telt een aanroep uit een eerdere test mee en slaagt een test vals.')
       continue
     }
+    // Een CSS-selector als tekst zoeken in html() of text() kan nooit slagen. Een klasse die niet in het ticket staat is verzonnen.
+    if (path.startsWith('tests/')) {
+      const selectorText = /\.(?:toContain|toBe|toEqual)\(\s*['"`](?:[a-z][\w-]*)?(?:\[[\w-]+(?:=[^\]]*)?\]|[.#][\w-]+)['"`]\s*\)/.exec(source)
+      if (selectorText && /\.(?:html|text)\(\)/.test(source)) {
+        fail('zoekt de selector ' + selectorText[0].slice(selectorText[0].indexOf('(') + 1, -1).trim() + ' als tekst in html() of text(). Dat slaagt nooit. Gebruik wrapper.find(selector).exists() of toBe(true), en test alleen tekst die het ticket noemt.')
+        continue
+      }
+    }
     // Interfaces en types bestaan niet tijdens het draaien. Een test die ze als waarde gebruikt faalt altijd.
     if (path.startsWith('tests/')) {
       const types = await typeOnlyExports(workspace)

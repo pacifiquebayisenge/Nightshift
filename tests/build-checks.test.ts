@@ -203,7 +203,6 @@ describe('ticketkwaliteit', () => {
   })
   it('keurt grote, vage en gemengde tickets af en laat een goed ticket door', async () => {
     const { lintTicket } = await import('../shared/ticket-quality.ts')
-    const bad = lintTicket({ title: 'Basisopzet', criteria: ['De pagina laadt zonder crashen of foutmeldingen', 'Opslag in de lokale omgeving'], files: [
       { path: 'app/pages/tasks.vue', purpose: 'p' }, { path: 'app/stores/tasks.ts', purpose: 's' }] })
     expect(bad.join('\n')).toMatch(/pagina en een store/)
     expect(bad.join('\n')).toMatch(/crashen|foutmeld/)
@@ -361,6 +360,25 @@ describe('mocks wissen', () => {
     await writeFile(join(dir, 'tests/t.test.ts'), body)
     expect((await precheck(dir, [planned[1]!], planned)).length).toBe(1)
     await writeFile(join(dir, 'tests/t.test.ts'), "beforeEach(() => { vi.clearAllMocks() })\n" + body)
+    expect(await precheck(dir, [planned[1]!], planned)).toEqual([])
+  })
+})
+
+describe('selector als tekst in een test', () => {
+  it('wijst toContain met een CSS-selector op html() of text() af en laat find().exists() toe', async () => {
+    const { mkdtemp, mkdir, writeFile } = await import('node:fs/promises')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const dir = await mkdtemp(join(tmpdir(), 'ns-'))
+    await mkdir(join(dir, 'lib'), { recursive: true })
+    await mkdir(join(dir, 'tests'), { recursive: true })
+    await writeFile(join(dir, 'lib/a.ts'), 'export function a() { return 1 }\n')
+    const planned = [{ path: 'lib/a.ts', purpose: '', exports: ['a'] }, { path: 'tests/t.test.ts', purpose: '', exports: [] }]
+    const bad = "import { a } from '../lib/a'\nit('x', () => { const html = String(a()); expect(html).toContain('input[type=\"datetime-local\"]'); expect(a().toString()).toBe(1); html.toString() })\n"
+    await writeFile(join(dir, 'tests/t.test.ts'), "const wrapper = { html: () => '' }\nit('x', () => { expect(wrapper.html()).toContain('input[type=\"datetime-local\"]') })\n")
+    const problems = await precheck(dir, [planned[1]!], planned)
+    expect(problems[0]!.message).toContain('selector')
+    await writeFile(join(dir, 'tests/t.test.ts'), "const wrapper = { html: () => '', find: () => ({ exists: () => true }) }\nit('x', () => { expect(wrapper.html()).toContain('Nieuwe Taak'); expect(wrapper.find('input[type=\"datetime-local\"]').exists()).toBe(true) })\n")
     expect(await precheck(dir, [planned[1]!], planned)).toEqual([])
   })
 })
