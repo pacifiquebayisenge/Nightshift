@@ -34,6 +34,8 @@ export async function buildOnGitHub(input: {
   // Stap van de modelladder en, vanaf stap 2, de mislukte vorige poging (diff en exacte checkuitvoer).
   step?: { model: string; contextTokens: number }
   previous?: { diff: string; output: string }
+  // De laatste stap van de ladder: bij falen wordt de poging als WIP-branch gepusht, zodat een mens verder kan.
+  finalAttempt?: boolean
 }) {
   const { buildId, projectId, ticketIndex, brief, tickets, target, previous } = input
   const contextTokens = input.step?.contextTokens ?? defaultContext
@@ -96,7 +98,8 @@ export async function buildOnGitHub(input: {
   const branch = 'nightshift/ticket-' + (ticketIndex + 1)
   // Elke ticketbranch vertrekt vanaf de laatste master. Gemerge PR's van eerdere tickets zitten daar al in.
   const branchExists = await git('show-ref', '--verify', 'refs/heads/' + branch).then(() => true, () => false)
-  if (previous && branchExists) await git('checkout', '-f', branch)
+  // Ook een volgende stap begint vanaf master: tussentijds gepushte commits van een vorige stap blijven niet hangen.
+  if (previous && branchExists) await git('checkout', '-f', '-B', branch, 'master')
   else {
     await git('checkout', '-f', 'master')
     const remoteMaster = await git('ls-remote', '--exit-code', '--heads', 'origin', 'master').then(() => true, () => false)
@@ -160,6 +163,19 @@ export async function buildOnGitHub(input: {
   report('Bestandenplan: ' + files.map(file => file.path).join(', '))
   let feedback = typeof priorFailure === 'string' ? cleanDiagnostics(priorFailure) : ''
   const verified: string[] = []
+  const commit = (message: string) => git('-c', 'user.name=Night Shift', '-c', 'user.email=nightshift@users.noreply.github.com', 'commit', '-m', message)
+  const stage = async () => {
+    await git('add', '--', 'package.json', 'vitest.config.ts', 'tsconfig.json', ...(existsSync(join(workspace, 'README.md')) ? ['README.md'] : []), ...await sourcePaths(workspace))
+    return (await git('diff', '--cached', '--name-only')).stdout.trim()
+  }
+  // Geslaagde onderdelen gaan meteen als eigen commit naar GitHub. Zo staat het werk in stukken op de ticketbranch en gaat het niet verloren.
+  const checkpoint = async (message: string) => {
+    if (!await stage()) return
+    await commit(message)
+    await push('--force', branch)
+    report('Tussentijds naar GitHub gepusht: ' + message)
+  }
+  try {
   for (const phase of ['implementation', 'tests'] as const) {
     const phaseFiles = files.filter(file => file.path.startsWith('tests/') === (phase === 'tests'))
     const checkName = phase === 'implementation' ? 'Typecheck en Nuxt-build' : 'Vitest'
@@ -183,7 +199,7 @@ export async function buildOnGitHub(input: {
     let lastSignature = ''
     const splitDone = new Set<string>()
     for (let attempt = 1; !passed && attempt <= 3; attempt++) {
-      const assertionRepair = phase === 'tests' && /\bAssertionError\b/.test(feedback)
+      const assertionRepair = phase === 'tests' && /\bAssertionError\b/.test(feedback) && phaseFiles.every(file => existsSync(join(workspace, file.path)))
       if (assertionRepair) {
         pending = await assertionSources(workspace, files, feedback)
         if (!pending.length) throw new ModelFailure('tests: Geen betrokken implementatiebestand gevonden. De falende test blijft behouden.\n' + feedback)
@@ -276,13 +292,28 @@ export async function buildOnGitHub(input: {
       if (attempt < 3 && !(phase === 'tests' && /\bAssertionError\b/.test(feedback))) report('Herstelbestanden: ' + pending.map(file => file.path).join(', '))
     }
     if (!passed) throw new ModelFailure(phase + ': ' + feedback)
-    feedback = phase === 'implementation' && typeof priorFailure === 'string' && priorFailure.startsWith('tests:')
+    await checkpoint('Ticket ' + (ticketIndex + 1) + ': ' + (phase === 'implementation' ? 'implementatie (typecheck en build geslaagd)' : 'tests (Vitest geslaagd)'))
+    // De falende test van een vorige stap bestaat na het schoonmaken niet meer. Alleen als het testbestand er nog staat, is de fout nog van toepassing.
+    const testsPresent = files.filter(file => file.path.startsWith('tests/')).every(file => existsSync(join(workspace, file.path)))
+    feedback = phase === 'implementation' && typeof priorFailure === 'string' && priorFailure.startsWith('tests:') && testsPresent
       ? priorFailure : ''
   }
-  await git('add', '--', 'package.json', 'vitest.config.ts', 'tsconfig.json', ...(existsSync(join(workspace, 'README.md')) ? ['README.md'] : []), ...await sourcePaths(workspace))
-  const changed = (await git('diff', '--cached', '--name-only')).stdout.trim()
-  if (!changed) throw new ModelFailure('Dit ticket leverde geen codewijziging op.')
-  await git('-c', 'user.name=Night Shift', '-c', 'user.email=nightshift@users.noreply.github.com', 'commit', '-m', 'Ticket ' + (ticketIndex + 1) + ': ' + ticket.title)
+  } catch (failure) {
+    if (input.finalAttempt && failure instanceof ModelFailure) {
+      // Laat de laatste, mislukte poging zien op GitHub in een aparte branch, zodat een mens verder kan zonder master te raken.
+      try {
+        if (await stage()) await commit('Ticket ' + (ticketIndex + 1) + ': WIP (laatste poging, checks mislukt)')
+        await push('--force', branch + ':refs/heads/' + branch + '-wip')
+        report('Laatste poging gepusht naar ' + branch + '-wip om te bekijken: ' + url + '/tree/' + branch + '-wip')
+      } catch (pushFailure) {
+        report('WIP-branch pushen mislukt: ' + (pushFailure instanceof Error ? pushFailure.message.slice(0, 200) : String(pushFailure)))
+      }
+    }
+    throw failure
+  }
+  if (await stage()) await commit('Ticket ' + (ticketIndex + 1) + ': ' + ticket.title)
+  const ahead = Number((await git('rev-list', '--count', 'master..' + branch)).stdout.trim())
+  if (!ahead) throw new ModelFailure('Dit ticket leverde geen codewijziging op.')
   report('Ticketbranch pushen: ' + branch)
   await push('--force', branch)
   await git('checkout', '-f', 'master')

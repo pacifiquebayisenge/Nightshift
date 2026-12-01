@@ -21,7 +21,7 @@ export async function attemptDiff(workspace: string) {
   // Git weigert alle paden als één map ontbreekt, dus alleen bestaande mappen meegeven.
   const directories = [...sourceDirectories, ...rootFiles].filter(directory => existsSync(resolve(workspace, directory)))
   if (directories.length) await git('add', '-A', '--', ...directories).catch(() => undefined)
-  const { stdout } = await git('diff', '--cached', '--no-color').catch(() => ({ stdout: '' }))
+  const { stdout } = await git('diff', '--cached', '--no-color', 'master').catch(() => ({ stdout: '' }))
   await git('reset', '-q').catch(() => undefined)
   return stdout.slice(0, 20_000)
 }
@@ -40,7 +40,7 @@ export async function runTicketLadder(input: Omit<Ticket, 'step' | 'previous'>) 
     steps: config.ladder.steps,
     retriesPerStep: config.ladder.retriesPerStep,
     infraPauseMs: config.ladder.infraRetryPauseSeconds * 1000,
-    attempt: ({ step, previous }) => buildOnGitHub({ ...input, step, previous }),
+    attempt: ({ step, previous, number }) => buildOnGitHub({ ...input, step, previous, finalAttempt: number === config.ladder.steps.length }),
     diff: () => attemptDiff(workspace),
     gpu: gpuLimit,
     unload: unloadCurrent,

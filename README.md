@@ -215,3 +215,9 @@ gegooide fout), de configuratie en de Ollama-foutclassificatie.
 - De Product Manager schrijft de brief met vaste kopjes: Doel, Gegevensmodel, Schermen, Gebruikersflows, Regels en randgevallen, Acceptatiecriteria en Buiten scope.
 - Een kritische controle zoekt vage formuleringen en ontbrekende onderdelen en laat de PM de brief maximaal twee keer verbeteren.
 - **Brief opnieuw genereren** (naast Start planning) schrijft de brief preciezer opnieuw. Je kunt een wens meegeven; de huidige tekst in het veld wordt als basis gebruikt, ook als je die zelf hebt aangepast.
+
+## Tussentijds pushen
+
+- Een ticket gaat in stukken naar GitHub: eerst een commit **implementatie** (na geslaagde typecheck en build), daarna een commit **tests** (na geslaagde Vitest). Elke commit wordt meteen naar `nightshift/ticket-N` gepusht, zodat het werk zichtbaar is en niet verloren gaat.
+- Mislukt ook de laatste stap van de modelladder, dan wordt de laatste poging gepusht naar `nightshift/ticket-N-wip`. Daar kun je het zelf bekijken en afmaken. Master blijft onaangeroerd.
+- De PR naar master wordt pas gemaakt als het hele ticket klaar is.
