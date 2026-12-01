@@ -180,3 +180,13 @@ describe('kopie-detectie', () => {
     expect(problems.map(problem => problem.message).join('\n')).toContain('shared/types.ts: heeft precies dezelfde inhoud als app/stores/tasks.ts')
   })
 })
+
+describe('diff per bestand', () => {
+  it('geeft alleen het deel van het gevraagde bestand', async () => {
+    const { diffFor } = await import('../shared/github-build.ts')
+    const diff = 'diff --git a/shared/types.ts b/shared/types.ts\n+export interface Task {}\ndiff --git a/app/stores/tasks.ts b/app/stores/tasks.ts\n+export const useTasksStore = 1\n'
+    expect(diffFor(diff, 'app/stores/tasks.ts')).toContain('useTasksStore')
+    expect(diffFor(diff, 'app/stores/tasks.ts')).not.toContain('interface Task')
+    expect(diffFor(diff, 'app/pages/x.vue')).toBe('')
+  })
+})

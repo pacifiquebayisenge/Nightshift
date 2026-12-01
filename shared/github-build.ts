@@ -195,10 +195,10 @@ export async function buildOnGitHub(input: {
               : implementationPrompt + (phase === 'tests' ? ' Herstel de fout uit de foutuitvoer en laat de tests ongewijzigd.' : '')) + (previous ? ' Deze vorige poging is mislukt. Herhaal haar niet; herstel de oorzaak.' : '') + ' Geef alleen de volledige broncode als platte tekst, zonder uitleg. Volg de geplande exports en bestaande interfaces. Behoud bestaand gedrag. Verwijder of versoepel geen geldige assertions om een test te laten slagen.' + (Object.keys(extra).length ? ' Extra pakketten in dit project: ' + Object.keys(extra).join(', ') + '.' : ''),
           [
             'Ticket: ' + JSON.stringify(ticket).slice(0, 1800),
-            'Te schrijven bestand en exports: ' + JSON.stringify(file).slice(0, 800),
+            'Je schrijft NU alleen dit bestand: ' + file.path + '. Andere bestanden hieronder zijn alleen ter referentie en mogen niet gekopieerd worden.\nTe schrijven bestand en exports: ' + JSON.stringify(file).slice(0, 800),
             'Geplande paden: ' + files.map(entry => entry.path).join(', '),
             'Foutuitvoer:\n' + feedbackFor(file.path, feedback).slice(0, 1800),
-            ...(previous ? ['Vorige poging (diff):\n' + previous.diff.slice(0, Math.min(6000, Math.floor(contextTokens * 0.5)))] : []),
+            ...(previous && diffFor(previous.diff, file.path) ? ['Vorige poging voor ' + file.path + ' (diff, alleen ter informatie):\n' + diffFor(previous.diff, file.path).slice(0, Math.min(6000, Math.floor(contextTokens * 0.5)))] : []),
             context,
           ].join('\n\n'), undefined, modelOptions,
         )
@@ -380,6 +380,11 @@ export async function reviewExisting(workspace: string, ticketName: string, opti
 // Nieuwe bestanden uit een splitsing krijgen de code van het oorspronkelijke bestand als bron.
 const splitOrigins = new Map<string, { from: string; text: string }>()
 
+// Alleen het deel van de diff dat bij dit bestand hoort. Een diff van meerdere bestanden werd door het model soms als antwoord gekopieerd.
+export function diffFor(diff: string, path: string) {
+  return diff.split(/^(?=diff --git )/m).filter(section => section.startsWith('diff --git ') && section.split('\n', 1)[0]!.endsWith(' b/' + path)).join('')
+}
+
 async function sourceContext(workspace: string, target: string, plan: PlannedFile[], contextTokens: number) {
   const existing = await sourcePaths(workspace)
   const preferred = [...new Set([target, ...plan.map(file => file.path), ...existing.filter(path => path.startsWith('lib/'))])]
@@ -414,7 +419,7 @@ async function sourceContext(workspace: string, target: string, plan: PlannedFil
     if (remaining <= 0) continue
     const limit = Math.min(remaining, 1600)
     const snippet = source.slice(0, limit)
-    snippets.push('--- ' + path + (source.length > limit ? ' (fragment)' : '') + '\n' + snippet)
+    snippets.push('--- ' + path + (source.length > limit ? ' (fragment' : ' (') + (source.length > limit ? ', ' : '') + 'alleen ter referentie, niet kopiëren)\n' + snippet)
     remaining -= snippet.length + path.length + 25
   }
   return snippets.join('\n\n')
