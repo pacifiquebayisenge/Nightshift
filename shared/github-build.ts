@@ -453,7 +453,7 @@ async function verify(workspace: string, phase: 'implementation' | 'tests') {
     '--security-opt', 'no-new-privileges', '--pids-limit', '128', '--memory', '2048m', '--cpus', '2',
     '--mount', 'type=bind,src=' + workspace + ',dst=/source,readonly', image,
     'sh', '-ec', 'cp -r /source/app /app; for dir in ' + sourceDirectories.filter(dir => dir !== 'app').join(' ') + '; do if [ -d /source/$dir ]; then cp -r /source/$dir /app; fi; done; for file in nuxt.config.ts app.config.ts vitest.config.ts tsconfig.json; do if [ -f /source/$file ]; then cp /source/$file /app; fi; done; ' +
-      (phase === 'implementation' ? 'pnpm exec nuxi typecheck && pnpm run build' : 'pnpm test'),
+      (phase === 'implementation' ? 'pnpm exec nuxi typecheck && pnpm run build' : 'pnpm exec nuxi prepare && pnpm test'),
   ], { timeout: 300_000, maxBuffer: 256_000 }).catch(async failure => {
     if (failure.killed || failure.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
       await exec('docker', ['rm', '-f', container], { timeout: 10_000 }).catch(() => {})
