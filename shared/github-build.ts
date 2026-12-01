@@ -130,7 +130,7 @@ export async function buildOnGitHub(input: {
   const verified: string[] = []
   for (const phase of ['implementation', 'tests'] as const) {
     const phaseFiles = files.filter(file => file.path.startsWith('tests/') === (phase === 'tests'))
-    const checkName = phase === 'implementation' ? 'Nuxt-build' : 'Vitest'
+    const checkName = phase === 'implementation' ? 'Typecheck en Nuxt-build' : 'Vitest'
     let passed = false
     let pending = phaseFiles
     if (phase === 'implementation' && feedback.startsWith('tests:') && phaseFiles.every(file => existsSync(join(workspace, file.path)))) {
@@ -140,11 +140,11 @@ export async function buildOnGitHub(input: {
       && phaseFiles.every(file => existsSync(join(workspace, file.path)))) {
       pending = await repairTargets(workspace, files, phaseFiles, feedback, phase)
       if (phase === 'implementation' && await fixRootLibImports(workspace, pending, report)) {
-        report('Nuxt-build opnieuw gestart na importcorrectie.')
+        report('Typecheck en Nuxt-build opnieuw gestart na importcorrectie.')
         const check = await verifyAttempt(workspace, phase)
         feedback = check.output
         passed = check.passed
-        if (passed) report('Nuxt-build geslaagd.')
+        if (passed) report('Typecheck en Nuxt-build geslaagd.')
         else pending = await repairTargets(workspace, files, phaseFiles, feedback, phase)
       }
     }
@@ -215,10 +215,10 @@ export async function buildOnGitHub(input: {
       feedback = check.output
       if (check.passed) {
         if (assertionRepair) {
-          report('Nuxt-build na herstel van de implementatie.')
+          report('Typecheck en Nuxt-build na herstel van de implementatie.')
           const build = await verifyAttempt(workspace, 'implementation')
           if (!build.passed) throw new ModelFailure('implementation: ' + build.output)
-          report('Nuxt-build geslaagd.')
+          report('Typecheck en Nuxt-build geslaagd.')
         }
         passed = true
         verified.push(checkName + ' geslaagd:\n' + check.output.slice(-2000))

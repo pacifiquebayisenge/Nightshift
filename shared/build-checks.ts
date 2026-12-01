@@ -18,7 +18,7 @@ export function cleanOutput(output: string) {
   const noise = [/^\[Vue\] Resolve plugin path failed/, /^\s*code: 'ERR_PACKAGE_PATH_NOT_EXPORTED'/, /UNDICI-EHPA|--trace-warnings/, /^\s*WARN\b/, /^\s+at\s/, /^Command failed:/, /^\s*ELIFECYCLE\b/, /^>\s+(?:@\s+)?(?:build|test)\b/, /^>\s+(?:nuxt build|vitest run\b)/]
   const lines = output.split('\n').filter(line => !noise.some(pattern => pattern.test(line)))
   const first = lines.findIndex(line => /\bERROR\b|\bError\b|\bFAIL\b|✗|×|\berror TS\d+/.test(line))
-  return lines.slice(Math.max(first, 0)).join('\n').replace(/\n{3,}/g, '\n\n').trim()
+  return lines.slice(Math.max(first, 0)).join('\n').replace(/\n{3,}/g, '\n\n').replace(/\n\}\s*$/, '').trim()
 }
 
 // Zelfde fout = dezelfde foutkop in hetzelfde bestand, ook als regelnummers, tijden of containernamen verschillen.
@@ -168,6 +168,10 @@ export async function missingNamedImports(workspace: string, path: string, sourc
     const base = target.replace(/\.(?:m?js|ts)$/, '')
     const file = [base + '.ts', base + '/index.ts'].find(candidate => existsSync(join(workspace, candidate)))
     if (!file) continue
+    if (file === path) {
+      messages.push("importeert zichzelf via '" + match[3] + "'. Definieer " + match[1]!.trim() + ' in dit bestand en importeer het niet.')
+      continue
+    }
     const text = await readFile(join(workspace, file), 'utf8')
     if (/\bexport\s*\*\s*from\b/.test(text)) continue
     const exported = new Set<string>()
