@@ -1,3 +1,4 @@
+import { checkTicketBudget } from './ticket-budget.ts'
 import type { LadderStep } from './config.ts'
 import { AbortedError, wasAborted } from './abort.ts'
 import { failureKind, failureMessage } from './failures.ts'
@@ -43,6 +44,7 @@ export async function runLadder<T extends { result: string }>(deps: EscalationDe
     attempts.push({ step: number, model: step.model, contextTokens: step.contextTokens, raisedGpuLimit: step.raisedGpuLimit, ok, kind, output: output.slice(0, 6000) })
   try {
     for (const [index, step] of deps.steps.entries()) {
+      checkTicketBudget()
       const number = index + 1
       if (number < (deps.startAt ?? 1)) continue
       if (step.raisedGpuLimit && !raised) {
@@ -64,6 +66,7 @@ export async function runLadder<T extends { result: string }>(deps: EscalationDe
         } catch (error) {
           // Afbreken door de gebruiker is geen fout van het model of de infrastructuur: stop meteen, zonder escalatie.
           if (error instanceof AbortedError || wasAborted()) throw new AbortedError('Afgebroken door de gebruiker.')
+          checkTicketBudget()
           const message = failureMessage(error)
           if (failureKind(error) === 'infra') {
             record(number, step, false, message, 'infra')
@@ -93,9 +96,11 @@ async function attemptWithInfraRetry<T extends { result: string }>(
     return await deps.attempt(input)
   } catch (error) {
     if (error instanceof AbortedError || wasAborted() || failureKind(error) !== 'infra') throw error
+    checkTicketBudget()
     note(failureMessage(error), 'infra')
     deps.log('Infrastructuurfout. Eén nieuwe poging na een pauze van ' + Math.round(deps.infraPauseMs / 1000) + ' s.')
     await deps.sleep(deps.infraPauseMs)
+    checkTicketBudget()
     deps.log('Pauze voorbij. Nieuwe poging.')
     return await deps.attempt(input)
   }

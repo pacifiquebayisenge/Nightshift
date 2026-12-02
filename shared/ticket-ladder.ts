@@ -1,3 +1,6 @@
+import { withTicketBudget } from './ticket-budget.ts'
+import { isSandboxRepo } from './sandbox-merge.ts'
+import { abortSignal } from './abort.ts'
 import { execFile } from 'node:child_process'
 import { resolve } from 'node:path'
 import { promisify } from 'node:util'
@@ -34,23 +37,32 @@ export function summarize(attempts: AttemptRecord[]) {
 
 // Eén ticket door de modelladder. De ladder en de GPU-limiet staan in nightshift.config.json.
 export async function runTicketLadder(input: Omit<Ticket, 'step' | 'previous'>) {
+  const allowedRepo = process.env.NIGHTSHIFT_SANDBOX_REPO
+  const sandbox = allowedRepo && isSandboxRepo(allowedRepo) &&
+    (input.target.repo ? input.target.repo === allowedRepo : allowedRepo.endsWith('/' + input.target.name))
+  if (sandbox) return withTicketBudget(() => runConfiguredTicket(input, true))
+  return runConfiguredTicket(input, false)
+}
+
+async function runConfiguredTicket(input: Omit<Ticket, 'step' | 'previous'>, sandbox: boolean) {
   const config = loadConfig()
   const workspace = resolve('.night-shift', 'github', input.buildId)
   const report = (message: string) => activity('Developer', input.projectId, 'Ticket ' + (input.ticketIndex + 1) + '/' + input.tickets.length + ' · ' + message)
   const startAt = isHeavyTicket((input.tickets[input.ticketIndex] as { files?: { path: string }[] } | undefined)?.files) ? config.ladder.heavyFromStep : 1
   if (startAt > 1) report('Dit ticket bevat een store, component of pagina. Stap 1 tot ' + (startAt - 1) + ' worden overgeslagen; start bij stap ' + startAt + ' (' + config.ladder.steps[startAt - 1]?.model + ').')
   const outcome = await runLadder({
-    startAt,
-    steps: config.ladder.steps,
-    retriesPerStep: config.ladder.retriesPerStep,
-    infraPauseMs: config.ladder.infraRetryPauseSeconds * 1000,
-    attempt: ({ step, previous, number }) => buildOnGitHub({ ...input, step, previous, finalAttempt: number === config.ladder.steps.length }),
+    startAt: sandbox ? Math.min(startAt, 2) : startAt,
+    // Geen lange reeks modellen of verhoogde GPU-limiet in de autonome Mac-proef.
+    steps: sandbox ? config.ladder.steps.slice(0, Math.min(config.ladder.steps.length, 2)) : config.ladder.steps,
+    retriesPerStep: sandbox ? 0 : config.ladder.retriesPerStep,
+    infraPauseMs: sandbox ? 0 : config.ladder.infraRetryPauseSeconds * 1000,
+    attempt: ({ step, previous, number }) => buildOnGitHub({ ...input, step, previous, finalAttempt: number === (sandbox ? Math.min(2, config.ladder.steps.length) : config.ladder.steps.length) }),
     diff: () => attemptDiff(workspace),
     gpu: gpuLimit,
     unload: unloadCurrent,
-    sleep: ms => delay(ms),
+    sleep: ms => delay(ms, undefined, { signal: abortSignal() }),
     log: report,
   })
   const text = outcome.status === 'review' ? outcome.result : summarize(outcome.attempts) + '\n\n' + outcome.result
-  return { ...outcome, workspace: outcome.last?.workspace ?? workspace, pr: outcome.last?.pr ?? null, result: text.slice(-8000) } satisfies Outcome & { workspace: string; pr: string | null }
+  return { ...outcome, workspace: outcome.last?.workspace ?? workspace, pr: outcome.last?.pr ?? null, verifiedSha: outcome.last?.verifiedSha ?? null, result: text.slice(-8000) } satisfies Outcome & { workspace: string; pr: string | null }
 }

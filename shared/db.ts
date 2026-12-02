@@ -38,6 +38,7 @@ const runColumns = db.prepare('PRAGMA table_info(ticket_runs)').all().map(column
 if (!runColumns.includes('attempts')) db.exec('ALTER TABLE ticket_runs ADD COLUMN attempts TEXT')
 if (!runColumns.includes('solved_step')) db.exec('ALTER TABLE ticket_runs ADD COLUMN solved_step INTEGER')
 if (!runColumns.includes('pr_url')) db.exec('ALTER TABLE ticket_runs ADD COLUMN pr_url TEXT')
+if (!runColumns.includes('verified_sha')) db.exec('ALTER TABLE ticket_runs ADD COLUMN verified_sha TEXT')
 
 // De worker meldt zich elke paar seconden. Het dashboard toont of hij draait en of hij gepauzeerd is.
 function workerStatus() {
