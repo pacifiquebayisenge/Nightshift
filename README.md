@@ -223,3 +223,28 @@ gegooide fout), de configuratie en de Ollama-foutclassificatie.
 - Een ticket gaat in stukken naar GitHub: eerst een commit **implementatie** (na geslaagde typecheck en build), daarna een commit **tests** (na geslaagde Vitest). Elke commit wordt meteen naar `nightshift/ticket-N` gepusht, zodat het werk zichtbaar is en niet verloren gaat.
 - Mislukt ook de laatste stap van de modelladder, dan wordt de laatste poging gepusht naar `nightshift/ticket-N-wip`. Daar kun je het zelf bekijken en afmaken. Master blijft onaangeroerd.
 - De PR naar master wordt pas gemaakt als het hele ticket klaar is.
+
+## Autonome proefbouw (afzonderlijke privé-repo)
+
+Kies een **nieuwe** doelrepo met naam `nightshift-sandbox-<naam>`. Start de
+worker met de exacte GitHub-doelrepo:
+
+```sh
+NIGHTSHIFT_SANDBOX_REPO='jouw-account/nightshift-sandbox-todo' pnpm worker --start
+```
+
+Kies diezelfde naam bij **Maak repo en start bouw**. Alleen die privé-repo
+kan automatisch doorgaan. Night Shift controleert de definitieve code met
+typecheck, Nuxt-build, Vitest en een korte HTTP-test van de draaiende build
+in Docker. Daarna mag alleen de exacte geteste commit van de eigen ticketbranch
+in `master` worden gesquasht. Geblokkeerde, conflicterende en gewijzigde PR's
+blijven in Review. Zonder deze variabele blijft handmatig mergen de standaard.
+Pauzeren stopt nieuwe automatische merges. Dit publiceert niets naar productie;
+koppel deze proefrepo niet aan een productieproject.
+
+De proef kent per uitvoering een werkbudget van 15 minuten (plus korte
+opruimtijd) en gebruikt alleen de eerste twee stappen van de ingestelde
+modelladder. Bij een time-out pauzeert de ticketketen; de werkmap blijft staan.
+De proef commit ook de `pnpm-lock.yaml` die de Docker-check gebruikt.
+Een volgende build installeert met `--frozen-lockfile`; pas bij een gewijzigde
+pakketlijst wordt een nieuwe lockfile gemaakt.

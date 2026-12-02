@@ -1,3 +1,4 @@
+import { TicketBudgetExceeded } from './ticket-budget.ts'
 import { runTicketLadder } from './ticket-ladder.ts'
 import { execFile } from 'node:child_process'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
@@ -16,7 +17,10 @@ export async function executeTicket() {
     const row = db.prepare(`SELECT r.id, r.build_id, r.ticket_index, r.workspace, r.result, b.project_id, b.brief, b.tickets
       FROM ticket_runs r JOIN builds b ON b.id = r.build_id
       WHERE (r.status = 'running' OR (r.status = 'queued' AND NOT EXISTS (
-        SELECT 1 FROM ticket_runs p WHERE p.build_id = r.build_id AND p.status = 'review' AND p.pr_url IS NOT NULL)))
+        SELECT 1 FROM ticket_runs p WHERE p.build_id = r.build_id AND (
+          (p.status = 'review' AND p.pr_url IS NOT NULL) OR
+          (p.ticket_index < r.ticket_index AND p.status IN ('failed', 'needs-human', 'blocked-infra', 'aborted'))
+        ))))
       ORDER BY r.status = 'running' DESC, b.rowid, r.ticket_index LIMIT 1`).get()
     if (row) db.prepare("UPDATE ticket_runs SET status = 'running' WHERE id = ?").run(row.id)
     return row
@@ -32,6 +36,7 @@ export async function executeTicket() {
   let attempts: unknown[] = []
   let solvedStep: number | null = null
   let prUrl: string | null = null
+  let verifiedSha: string | null = null
   let result = 'Onbekende fout.'
   report('Ticket opgepakt.')
   try {
@@ -47,6 +52,7 @@ export async function executeTicket() {
       attempts = delivery.attempts
       solvedStep = delivery.solvedStep
       prUrl = delivery.pr
+      verifiedSha = delivery.verifiedSha
     } else {
       const root = resolve('.night-shift', 'workspaces')
       workspace = join(root, String(run.build_id), 'ticket-' + (index + 1))
@@ -111,14 +117,18 @@ export async function executeTicket() {
       // Afgebroken door de gebruiker: het ticket gaat terug naar de wachtrij en wacht op Start.
       status = 'aborted'
       result = 'Afgebroken door de gebruiker.'
+    } else if (failure instanceof TicketBudgetExceeded) {
+      status = 'needs-human'
+      workspace = resolve('.night-shift', 'github', String(run.build_id))
+      result = failure.message
     } else result = error.code === 'ENOENT'
       ? 'Een vereiste tool ontbreekt. Controleer Docker, Git en GitHub CLI.'
       : (error.stderr?.trim() || error.stdout?.trim() || error.message || result).slice(0, 8000)
   }
 
   transaction(() => {
-    db.prepare('UPDATE ticket_runs SET status = ?, workspace = ?, result = ?, attempts = ?, solved_step = ?, pr_url = ? WHERE id = ?')
-      .run(status, workspace, result, attempts.length ? JSON.stringify(attempts) : null, solvedStep, status === 'review' ? prUrl : null, id)
+    db.prepare('UPDATE ticket_runs SET status = ?, workspace = ?, result = ?, attempts = ?, solved_step = ?, pr_url = ?, verified_sha = ? WHERE id = ?')
+      .run(status, workspace, result, attempts.length ? JSON.stringify(attempts) : null, solvedStep, status === 'review' ? prUrl : null, status === 'review' ? verifiedSha : null, id)
     // Elk ticket bouwt voort op het vorige. Na een mislukt ticket heeft doorgaan geen zin, dus de wachtrij pauzeert.
     // Afbreken pauzeert ook: de overige tickets gaan terug naar Te doen tot de gebruiker kiest wat er gebeurt.
     if (status === 'aborted') db.prepare("DELETE FROM ticket_runs WHERE build_id = ? AND status = 'queued'").run(run.build_id)

@@ -1,3 +1,4 @@
+import { isSandboxRepo } from './sandbox-merge.ts'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from "node:fs"
 import { execFile } from 'node:child_process'
@@ -5,7 +6,7 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, relative, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { ask, contextTokens as defaultContext, unloadCurrent } from './model.ts'
-import { ModelFailure } from './failures.ts'
+import { InfraFailure, ModelFailure, failureMessage } from './failures.ts'
 import { activity, withHeartbeat } from './activity.ts'
 import { db } from './db.ts'
 import { imageFor, packageJsonFor, readExtra, resolveExtra, availableFor, type Extra } from './packages.ts'
@@ -116,7 +117,12 @@ export async function buildOnGitHub(input: {
   const ticket = tickets[ticketIndex]!
   // De extra pakketten van eerdere tickets staan al in package.json van master. Behoud die.
   let extra: Extra = await readExtra(workspace)
-  await writeFile(join(workspace, 'package.json'), packageJsonFor(extra) + '\n')
+  const manifest = join(workspace, 'package.json')
+  const lockPath = join(workspace, 'pnpm-lock.yaml')
+  const sandbox = isSandboxRepo(repo)
+  const nextManifest = packageJsonFor(extra) + '\n'
+  if (sandbox && (await readFile(manifest, 'utf8')).trim() !== nextManifest.trim()) await rm(lockPath, { force: true })
+  await writeFile(manifest, nextManifest)
   await migrateReadmeToPnpm(workspace)
   await writeFile(join(workspace, 'vitest.config.ts'), vitestConfig)
   await writeFile(join(workspace, 'tsconfig.json'), tsconfigJson)
@@ -141,7 +147,7 @@ export async function buildOnGitHub(input: {
     },
     async () => {
       await resetSource()
-    })
+    }, sandbox)
   if ((await git('diff', '--cached', '--name-only')).stdout.trim()) {
     await git('-c', 'user.name=Night Shift', '-c', 'user.email=nightshift@users.noreply.github.com', 'commit', '-m', 'Ticket ' + (ticketIndex + 1) + ': bestaande code gecontroleerd')
   }
@@ -156,7 +162,8 @@ export async function buildOnGitHub(input: {
   const newPackages = planned.added
   if (Object.keys(newPackages).length) {
     extra = { ...extra, ...newPackages }
-    await writeFile(join(workspace, 'package.json'), packageJsonFor(extra) + '\n')
+    if (sandbox) await rm(lockPath, { force: true })
+    await writeFile(manifest, packageJsonFor(extra) + '\n')
     report('Pakketten toegevoegd aan package.json: ' + Object.entries(newPackages).map(([name, version]) => name + '@' + version).join(', ') + '. De Docker-image wordt opnieuw gebouwd.')
   }
   files.push({ path: 'tests/ticket-' + (ticketIndex + 1) + '.test.ts', purpose: 'Test de acceptatiecriteria van dit ticket met Vitest.', exports: [] })
@@ -165,7 +172,7 @@ export async function buildOnGitHub(input: {
   const verified: string[] = []
   const commit = (message: string) => git('-c', 'user.name=Night Shift', '-c', 'user.email=nightshift@users.noreply.github.com', 'commit', '-m', message)
   const stage = async () => {
-    await git('add', '--', 'package.json', 'vitest.config.ts', 'tsconfig.json', ...(existsSync(join(workspace, 'README.md')) ? ['README.md'] : []), ...await sourcePaths(workspace))
+    await git('add', '--', 'package.json', 'vitest.config.ts', 'tsconfig.json', ...(sandbox && existsSync(lockPath) ? ['pnpm-lock.yaml'] : []), ...(existsSync(join(workspace, 'README.md')) ? ['README.md'] : []), ...await sourcePaths(workspace))
     return (await git('diff', '--cached', '--name-only')).stdout.trim()
   }
   // Geslaagde onderdelen gaan meteen als eigen commit naar GitHub. Zo staat het werk in stukken op de ticketbranch en gaat het niet verloren.
@@ -237,7 +244,7 @@ export async function buildOnGitHub(input: {
       pending = await repairTargets(workspace, files, phaseFiles, feedback, phase)
       if (phase === 'implementation' && await fixRootLibImports(workspace, pending, report)) {
         report('Typecheck en Nuxt-build opnieuw gestart na importcorrectie.')
-        const check = await verifyAttempt(workspace, phase)
+        const check = await verifyAttempt(workspace, phase, false, sandbox)
         feedback = check.output
         passed = check.passed
         if (passed) report('Typecheck en Nuxt-build geslaagd.')
@@ -334,12 +341,12 @@ export async function buildOnGitHub(input: {
         continue
       }
       report(checkName + ' gestart in Docker.')
-      const check = await verifyAttempt(workspace, phase)
+      const check = await verifyAttempt(workspace, phase, false, sandbox)
       feedback = check.output
       if (check.passed) {
         if (assertionRepair) {
           report('Typecheck en Nuxt-build na herstel van de implementatie.')
-          const build = await verifyAttempt(workspace, 'implementation')
+          const build = await verifyAttempt(workspace, 'implementation', false, sandbox)
           if (!build.passed) throw new ModelFailure('implementation: ' + build.output)
           report('Typecheck en Nuxt-build geslaagd.')
         }
@@ -353,7 +360,7 @@ export async function buildOnGitHub(input: {
       const autoFixed = phase === 'implementation' ? await fixTypeImports(workspace, feedback) : []
       if (autoFixed.length) {
         report('Type-imports automatisch hersteld in ' + autoFixed.join(', ') + '. Controle opnieuw.')
-        const again = await verifyAttempt(workspace, phase)
+        const again = await verifyAttempt(workspace, phase, false, sandbox)
         feedback = again.output
         if (again.passed) {
           passed = true
@@ -395,6 +402,14 @@ export async function buildOnGitHub(input: {
   if (await stage()) await commit('Ticket ' + (ticketIndex + 1) + ': ' + ticket.title)
   const ahead = Number((await git('rev-list', '--count', 'master..' + branch)).stdout.trim())
   if (!ahead) throw new ModelFailure('Dit ticket leverde geen codewijziging op.')
+  // Controleer ook de definitieve combinatie; tijdens testherstel kan de implementatie zijn veranderd.
+  // Een mislukte controle mag nooit een geverifieerde commit opleveren.
+  if (sandbox) {
+    const finalCheck = await verifyAttempt(workspace, 'implementation', true, true)
+    if (!finalCheck.passed) throw new ModelFailure('Definitieve build of smokecheck mislukt:\n' + finalCheck.output)
+    verified.push('Definitieve Nuxt-build en HTTP-smokecheck geslaagd.')
+  }
+  const verifiedSha = sandbox ? (await git('rev-parse', branch)).stdout.trim() : null
   report('Ticketbranch pushen: ' + branch)
   await push('--force', branch)
   await git('checkout', '-f', 'master')
@@ -402,12 +417,14 @@ export async function buildOnGitHub(input: {
   const open = await gh('pr', 'list', '--repo', repo, '--head', branch, '--base', 'master', '--state', 'open', '--json', 'url', '--jq', '.[0].url // empty')
   const body = 'Night Shift bouwde dit ticket.\n\n## Acceptatiecriteria\n' + ticket.criteria.map(criterion => '- ' + criterion).join('\n')
     + (Object.keys(newPackages).length ? '\n\n## Nieuwe pakketten\n' + Object.entries(newPackages).map(([name, version]) => '- `' + name + '@' + version + '`').join('\n') + '\n\nControleer deze pakketten voordat je merget.' : '')
-    + '\n\nMerge deze PR in master. Night Shift start daarna automatisch het volgende ticket vanaf de nieuwe master.'
+    + (isSandboxRepo(repo)
+      ? '\n\nNight Shift probeert deze proef-PR automatisch te mergen nadat GitHub de exacte geteste commit vrijgeeft.'
+      : '\n\nMerge deze PR in master. Night Shift start daarna automatisch het volgende ticket vanaf de nieuwe master.')
   const pr = open.stdout.trim() || (await gh('pr', 'create', '--repo', repo, '--head', branch, '--base', 'master',
     '--title', 'Ticket ' + (ticketIndex + 1) + ': ' + ticket.title, '--body', body)).stdout.trim().split('\n').pop()!
   db.prepare('UPDATE github_builds SET pr = ? WHERE build_id = ?').run(pr, buildId)
   verified.push('Pull request: ' + pr)
-  return { workspace, pr, result: verified.join('\n\n').slice(-8000) + '\nBranch: ' + url + '/tree/' + branch }
+  return { workspace, pr, verifiedSha, result: verified.join('\n\n').slice(-8000) + '\nBranch: ' + url + '/tree/' + branch }
 }
 
 // Controleert de bestaande code voordat een ticket begint en past aan waar de regels dat vragen.
@@ -424,7 +441,7 @@ export function withPinia(source: string) {
 
 const placeholderPage = '<template>\n  <main>Project in opbouw</main>\n</template>\n'
 
-export async function reviewExisting(workspace: string, ticketName: string, options: Parameters<typeof ask>[3], report: (message: string) => void, commit: () => Promise<boolean>, restore: () => Promise<void>) {
+export async function reviewExisting(workspace: string, ticketName: string, options: Parameters<typeof ask>[3], report: (message: string) => void, commit: () => Promise<boolean>, restore: () => Promise<void>, sandbox = false) {
   const paths = await sourcePaths(workspace)
   if (!paths.length) return
   const files: PlannedFile[] = paths.map(path => ({ path, purpose: 'Bestaand bestand. Behoud gedrag en exports.', exports: [] }))
@@ -484,8 +501,8 @@ export async function reviewExisting(workspace: string, ticketName: string, opti
   }
   if (!await commit()) return
   report('Controle bestaande code · aanpassingen controleren met Nuxt-build en Vitest.')
-  const build = await verifyAttempt(workspace, 'implementation')
-  const tests = build.passed && (await sourcePaths(workspace)).some(path => path.startsWith('tests/')) ? await verifyAttempt(workspace, 'tests') : build
+  const build = await verifyAttempt(workspace, 'implementation', false, sandbox)
+  const tests = build.passed && (await sourcePaths(workspace)).some(path => path.startsWith('tests/')) ? await verifyAttempt(workspace, 'tests', false, sandbox) : build
   if (build.passed && tests.passed) {
     report('Controle bestaande code · aanpassingen geslaagd en vastgelegd.')
     return
@@ -542,22 +559,54 @@ async function sourceContext(workspace: string, target: string, plan: PlannedFil
   return snippets.join('\n\n')
 }
 
-async function verify(workspace: string, phase: 'implementation' | 'tests') {
+// Deze vaste controle komt van de worker; het model mag de opdracht niet wijzigen.
+export const smokeCommand = `node --input-type=module -e '
+import { spawn } from "node:child_process";
+import { setTimeout as sleep } from "node:timers/promises";
+const server = spawn(process.execPath, [".output/server/index.mjs"], {
+  stdio: "inherit", env: { ...process.env, HOST: "127.0.0.1", PORT: "3100" },
+});
+try {
+  let response;
+  for (let attempt = 0; attempt < 30 && server.exitCode === null; attempt++) {
+    response = await fetch("http://127.0.0.1:3100/", { signal: AbortSignal.timeout(1000) }).catch(() => undefined);
+    if (response) break;
+    await sleep(250);
+  }
+  if (!response?.ok || !response.headers.get("content-type")?.includes("text/html") || !(await response.text()).trim())
+    throw new Error("Nuxt start niet of geeft geen geldige HTML op /.");
+  console.log("HTTP-smokecheck /: OK");
+} finally { server.kill(); }
+'`
+
+async function verify(workspace: string, phase: 'implementation' | 'tests', smoke = false, sandbox = false) {
   // Docker deelt het werkgeheugen met het model. Maak het model eerst vrij.
   say('Model uit het geheugen halen vóór Docker.')
   await unloadCurrent()
   const packageText = (await readFile(join(workspace, 'package.json'), 'utf8')).trim()
-  const image = imageFor(packageText)
+  const lockPath = join(workspace, 'pnpm-lock.yaml')
+  const lock = sandbox && existsSync(lockPath) ? await readFile(lockPath, 'utf8') : ''
+  const image = imageFor(sandbox ? 'sandbox-v1\n' + packageText + '\n' + lock : packageText)
   const available = await exec('docker', ['image', 'inspect', image], { timeout: 15_000 }).then(() => true, () => false)
   if (!available) {
     // pnpm voert geen installatiescripts uit van pakketten die niet zijn goedgekeurd. Het bronnen worden later gemount.
-    const dockerfile = 'FROM node:24-alpine\nWORKDIR /app\nRUN npm install -g pnpm@' + pnpmVersion + ' --no-audit --no-fund\nCOPY package.json .\nRUN pnpm install\n'
+    const dockerfile = 'FROM node:24-alpine\nWORKDIR /app\nRUN npm install -g pnpm@' + pnpmVersion + ' --no-audit --no-fund\nCOPY package.json .\n'
+      + (sandbox ? (lock ? 'COPY pnpm-lock.yaml .\nRUN pnpm install --frozen-lockfile --ignore-scripts\n'
+        : 'RUN pnpm install --no-frozen-lockfile --ignore-scripts\n') : 'RUN pnpm install\n')
     const directory = resolve('.night-shift', 'docker-nuxt', image.split(':')[1]!)
     await mkdir(directory, { recursive: true })
     await writeFile(join(directory, 'Dockerfile'), dockerfile)
     await writeFile(join(directory, 'package.json'), packageText + '\n')
+    if (lock) await writeFile(join(directory, 'pnpm-lock.yaml'), lock)
     await withHeartbeat('Docker-image ' + image + ' bouwen (eerste keer of na een pakketwijziging, kan enkele minuten duren)', say, () =>
       exec('docker', ['build', '-t', image, directory], { timeout: 600_000, maxBuffer: 512_000 }))
+      .catch(error => { throw new InfraFailure('Docker kon de dependencies niet installeren: ' + failureMessage(error)) })
+  }
+  if (sandbox && !lock) {
+    const { stdout } = await exec('docker', ['run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL',
+      image, 'cat', '/app/pnpm-lock.yaml'], { timeout: 15_000, maxBuffer: 2_000_000 })
+    if (!stdout.startsWith('lockfileVersion:')) throw new InfraFailure('Docker leverde geen geldige pnpm-lockfile af.')
+    await writeFile(lockPath, stdout)
   }
   const container = 'nightshift-check-' + randomUUID()
   const checkLabel = phase === 'implementation' ? 'Typecheck en Nuxt-build in Docker' : 'Vitest in Docker'
@@ -566,19 +615,19 @@ async function verify(workspace: string, phase: 'implementation' | 'tests') {
     '--security-opt', 'no-new-privileges', '--pids-limit', '128', '--memory', '2048m', '--cpus', '2',
     '--mount', 'type=bind,src=' + workspace + ',dst=/source,readonly', image,
     'sh', '-ec', 'cp -r /source/app /app; for dir in ' + sourceDirectories.filter(dir => dir !== 'app').join(' ') + '; do if [ -d /source/$dir ]; then cp -r /source/$dir /app; fi; done; for file in nuxt.config.ts app.config.ts vitest.config.ts tsconfig.json; do if [ -f /source/$file ]; then cp /source/$file /app; fi; done; ' +
-      (phase === 'implementation' ? 'pnpm exec nuxi typecheck && pnpm run build' : 'pnpm exec nuxi prepare && pnpm test'),
+      (phase === 'implementation' ? 'pnpm exec nuxi typecheck && pnpm run build' + (smoke ? ' && pnpm test && ' + smokeCommand : '') : 'pnpm exec nuxi prepare && pnpm test'),
   ], { timeout: 300_000, maxBuffer: 256_000 }).catch(async failure => {
-    if (failure.killed || failure.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
-      await exec('docker', ['rm', '-f', container], { timeout: 10_000 }).catch(() => {})
+    if (failure.killed || failure.code === 'ABORT_ERR' || failure.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+      await run('docker', ['rm', '-f', container], { timeout: 10_000 }).catch(() => {})
     }
     throw failure
   }), 1000)
   return stdout
 }
 
-async function verifyAttempt(workspace: string, phase: 'implementation' | 'tests') {
+async function verifyAttempt(workspace: string, phase: 'implementation' | 'tests', smoke = false, sandbox = false) {
   try {
-    return { passed: true, output: await verify(workspace, phase) }
+    return { passed: true, output: await verify(workspace, phase, smoke, sandbox) }
   } catch (failure) {
     const error = failure as { code?: unknown; stderr?: string; stdout?: string; message?: string }
     // Exitcode 1 (build, Vitest) en 2 (nuxi typecheck) zijn controlefouten. Andere codes betekenen dat Docker zelf faalt.

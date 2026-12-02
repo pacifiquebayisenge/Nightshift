@@ -6,7 +6,7 @@ import { db, log, transaction } from './shared/db.ts'
 import { ask, unloadCurrent } from './shared/model.ts'
 import { gpuLimit, installGpuSafety } from './shared/gpu-limit.ts'
 import { loadConfig } from './shared/config.ts'
-import { syncPullRequests } from './shared/pr-gate.ts'
+import { syncWorkerPullRequests } from './shared/pr-gate.ts'
 import { resumeQueue } from './shared/resume.ts'
 import { AbortedError, requestAbort, resetAbort, wasAborted } from './shared/abort.ts'
 import { getControl, setControl } from './shared/control.ts'
@@ -127,7 +127,7 @@ let waitingOn: { ticket: number; url: string }[] = []
 while (!stopping) {
   // A queued brief stays queued until the result is saved. An interrupted request can be repeated.
   // Een ticket in Review wacht op de merge van zijn PR in master. Pas daarna start het volgende ticket.
-  if (Date.now() - lastPrCheck >= 20_000) { lastPrCheck = Date.now(); waitingOn = await syncPullRequests() }
+  if (Date.now() - lastPrCheck >= 20_000) { lastPrCheck = Date.now(); waitingOn = await syncWorkerPullRequests(getControl('paused') === '1') }
   const build = db.prepare("SELECT id, project_id, brief FROM builds WHERE status = 'queued' ORDER BY rowid LIMIT 1").get()
   // Planning mag altijd door. Tickets uitvoeren gebeurt pas na Start.
   if (!build && getControl('paused') === '1') {
